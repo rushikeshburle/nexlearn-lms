@@ -1,0 +1,122 @@
+{
+  "project_name": "NexLearn",
+  "app_type": "hybrid_fullstack",
+  "theme": "LIGHT",
+  "archetype": "4 (Swiss & High-Contrast)",
+  "design_philosophy": "Start with user decisions and actions. Authority, clarity, and truth. High-contrast UI with generous spacing and strong typographical hierarchy to make information consumption frictionless. Perfect for an intensive Learning & Placement platform.",
+  "typography": {
+    "heading_font": "General Sans",
+    "body_font": "Work Sans",
+    "mono_font": "JetBrains Mono",
+    "hierarchy": {
+      "h1": "text-4xl sm:text-5xl tracking-tight font-bold",
+      "h2": "text-2xl sm:text-3xl tracking-tight font-semibold",
+      "h3": "text-xl sm:text-2xl font-medium",
+      "h4": "text-lg sm:text-xl font-medium",
+      "body": "text-base leading-relaxed",
+      "small": "text-sm text-slate-500",
+      "overline": "text-xs uppercase tracking-[0.2em] font-semibold text-slate-400"
+    }
+  },
+  "colors": {
+    "background": {
+      "primary": "#FFFFFF",
+      "secondary": "#F8FAFC",
+      "tertiary": "#F1F5F9"
+    },
+    "text": {
+      "primary": "#0F172A",
+      "secondary": "#475569",
+      "muted": "#94A3B8"
+    },
+    "brand": {
+      "primary": "#002FA7",
+      "primary_hover": "#002480",
+      "accent": "#FF2400"
+    },
+    "status": {
+      "success": "#10B981",
+      "warning": "#F59E0B",
+      "error": "#EF4444",
+      "info": "#3B82F6"
+    },
+    "border": "#E2E8F0"
+  },
+  "spacing_and_layout": {
+    "grid_mode": "Control Room Grid",
+    "container_padding": "p-6 md:p-8",
+    "gap_strategy": "gap-6",
+    "border_radius": "rounded-sm (max 8px)",
+    "shadows": "shadow-sm border border-border"
+  },
+  "surface_strategies": {
+    "header": "Solid Background with a hard bottom border (border-b border-border/40). Always sticky with z-50.",
+    "cards": "Flat background, 1px subtle border, no shadow by default. Hover: slight lift (-translate-y-1), subtle shadow (shadow-md).",
+    "sidebar": "Secondary background (#F8FAFC) with right border."
+  },
+  "components_strategy": {
+    "cards": "Use standard div with border and padding (p-6). Avoid generic Shadcn cards if they feel too bloated. Keep them sharp.",
+    "buttons": "Square or slightly rounded (rounded-md). High contrast primary button (bg-[#002FA7] text-white).",
+    "forms": "Use Shadcn Input, Select, Checkbox. Keep borders crisp.",
+    "charts": "Use Recharts or Shadcn charts. Ensure accessible colors.",
+    "tabs": "Use Shadcn Tabs. Override h-9 to h-auto.",
+    "tables": "Use Shadcn Table. Dense rows for analytics."
+  },
+  "icons": {
+    "library": "lucide-react",
+    "style": "Clean, line-based, stroke-width 2."
+  },
+  "media": {
+    "image_urls": {
+      "course_python": {
+        "url": "https://images.unsplash.com/photo-1542831371-29b0f74f9713?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjAzOTB8MHwxfHNlYXJjaHwzfHxjb2RpbmclMjBwcm9ncmFtbWluZyUyMHRlY2hub2xvZ3l8ZW58MHx8fHwxNzgwMDgyNzUxfDA&ixlib=rb-4.1.0&q=85",
+        "description": "Python/HTML Code background for course thumbnail",
+        "category": "Course Thumbnail"
+      },
+      "course_java": {
+        "url": "https://images.unsplash.com/photo-1461749280684-dccba630e2f6?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjAzOTB8MHwxfHNlYXJjaHwyfHxjb2RpbmclMjBwcm9ncmFtbWluZyUyMHRlY2hub2xvZ3l8ZW58MHx8fHwxNzgwMDgyNzUxfDA&ixlib=rb-4.1.0&q=85",
+        "description": "Java coding monitor",
+        "category": "Course Thumbnail"
+      },
+      "course_aiml": {
+        "url": "https://images.unsplash.com/photo-1607799279861-4dd421887fb3?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjAzOTB8MHwxfHNlYXJjaHw0fHxjb2RpbmclMjBwcm9ncmFtbWluZyUyMHRlY2hub2xvZ3l8ZW58MHx8fHwxNzgwMDgyNzUxfDA&ixlib=rb-4.1.0&q=85",
+        "description": "Colorful code for AI/ML",
+        "category": "Course Thumbnail"
+      },
+      "avatar_female": {
+        "url": "https://images.unsplash.com/photo-1494790108377-be9c29b29330?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjAzMjh8MHwxfHNlYXJjaHwzfHxwcm9mZXNzaW9uYWwlMjBoZWFkc2hvdCUyMHBvcnRyYWl0fGVufDB8fHx8MTc4MDA1MTQyMnww&ixlib=rb-4.1.0&q=85",
+        "description": "Student/Trainer Avatar Female",
+        "category": "Avatar"
+      },
+      "avatar_male": {
+        "url": "https://images.unsplash.com/photo-1500648767791-00dcc994a43e?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjAzMjh8MHwxfHNlYXJjaHwxfHxwcm9mZXNzaW9uYWwlMjBoZWFkc2hvdCUyMHBvcnRyYWl0fGVufDB8fHx8MTc4MDA1MTQyMnww&ixlib=rb-4.1.0&q=85",
+        "description": "Student/Trainer Avatar Male",
+        "category": "Avatar"
+      },
+      "dashboard_hero": {
+        "url": "https://images.unsplash.com/photo-1763718432504-7716caff6e99?crop=entropy&cs=srgb&fm=jpg&ixid=M3w3NTY2NzB8MHwxfHNlYXJjaHwyfHxzdHVkZW50JTIwbGVhcm5pbmclMjBkYXNoYm9hcmR8ZW58MHx8fHwxNzgwMDgyNzUyfDA&ixlib=rb-4.1.0&q=85",
+        "description": "Dashboard background/context image",
+        "category": "Hero Background"
+      }
+    }
+  },
+  "animations_and_interactions": {
+    "hover": "Explicitly set text color and background on hover. E.g., hover:bg-[#F1F5F9]. Lighter hue of active state.",
+    "focus": "High contrast ring. focus:ring-2 focus:ring-[#002FA7]/50 focus:outline-none.",
+    "transitions": "Use specific properties: transition-colors duration-200 ease-in-out or transition-transform duration-200 ease-in-out."
+  },
+  "testing": {
+    "attributes": "All interactive and key informational elements MUST include a data-testid attribute in kebab-case."
+  },
+  "instructions_to_main_agent": [
+    "Write all React components using .js or .jsx extensions, NOT .tsx.",
+    "Follow 'Control Room Grid' for the dashboards: Base Grid md:grid-cols-3 lg:grid-cols-4 with gap-6.",
+    "Do not use generic border-radius everywhere. Keep UI crisp (max rounded-md) to align with Swiss Brutalist / High-Contrast archetype.",
+    "Never use 'Inter' for headings. General Sans or similar sans-serif with tight tracking is mandatory.",
+    "Always apply data-testid to key elements.",
+    "Implement role-based Auth with 3 roles (Admin, Trainer, Student) using clear and accessible forms.",
+    "For the Subject Detail page, use Shadcn Tabs for Notes, PDFs, Recorded Videos, Assignments, Attendance.",
+    "Ensure charts in Admin Analytics are clear, using Recharts and accessible colors.",
+    "Use lucide-react for all icons."
+  ]
+}
