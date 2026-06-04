@@ -253,12 +253,15 @@ export default function TrainerSubjectDetail() {
             <Button onClick={addLive} className="bg-[#002FA7] hover:bg-[#002480] text-white" data-testid="live-create-btn">Schedule</Button>
           </div>
           {live.map((c) => (
-            <div key={c.id} className="card-flat p-4 flex items-center justify-between">
-              <div>
-                <div className="font-medium">{c.title}</div>
-                <div className="overline mt-0.5">{new Date(c.scheduled_at).toLocaleString()} · {c.duration_min}m</div>
+            <div key={c.id} className="card-flat p-4 space-y-2">
+              <div className="flex items-center justify-between">
+                <div>
+                  <div className="font-medium">{c.title}</div>
+                  <div className="overline mt-0.5">{new Date(c.scheduled_at).toLocaleString()} · {c.duration_min}m</div>
+                </div>
+                <a href={c.link} target="_blank" rel="noreferrer" className="text-sm text-[#002FA7] hover:underline">Open link →</a>
               </div>
-              <a href={c.link} target="_blank" rel="noreferrer" className="text-sm text-[#002FA7] hover:underline">Open link →</a>
+              <RecordingAttacher liveClass={c} onAttached={load} />
             </div>
           ))}
         </TabsContent>
@@ -267,8 +270,37 @@ export default function TrainerSubjectDetail() {
   );
 }
 
-function AssignmentRow({ assignment, onDelete, onChange }) {
-  const [open, setOpen] = useState(false);
+function RecordingAttacher({ liveClass, onAttached }) {
+  const [url, setUrl] = useState(liveClass.recording_url || "");
+  const [saving, setSaving] = useState(false);
+  const save = async () => {
+    if (!url) return toast.error("Paste recording URL first");
+    setSaving(true);
+    try {
+      await api.post(`/live-classes/${liveClass.id}/recording`, { recording_url: url });
+      toast.success("Recording attached + saved as video material");
+      onAttached?.();
+    } catch {
+      toast.error("Failed");
+    } finally { setSaving(false); }
+  };
+  return (
+    <div className="flex items-center gap-2 border-t border-slate-200 pt-2" data-testid={`recording-${liveClass.id}`}>
+      <Input
+        placeholder="Recording URL (Google Drive / Zoom Cloud / YouTube)"
+        value={url}
+        onChange={(e) => setUrl(e.target.value)}
+        className="text-xs"
+        data-testid={`recording-url-${liveClass.id}`}
+      />
+      <Button size="sm" onClick={save} disabled={saving} className="bg-[#002FA7] hover:bg-[#002480] text-white whitespace-nowrap" data-testid={`recording-save-${liveClass.id}`}>
+        {saving ? "Saving…" : liveClass.recording_url ? "Update" : "Attach"}
+      </Button>
+    </div>
+  );
+}
+
+function AssignmentRow({ assignment, onDelete, onChange }) {  const [open, setOpen] = useState(false);
   const [subs, setSubs] = useState([]);
 
   const load = async () => {

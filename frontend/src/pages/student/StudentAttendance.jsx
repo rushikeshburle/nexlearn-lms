@@ -1,7 +1,12 @@
 import { useEffect, useState } from "react";
-import { api } from "@/lib/apiClient";
+import { api, API } from "@/lib/apiClient";
+import { Download } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { toast } from "sonner";
+import { useAuth } from "@/context/AuthContext";
 
 export default function StudentAttendance() {
+  const { user } = useAuth();
   const [summary, setSummary] = useState([]);
   const [records, setRecords] = useState([]);
 
@@ -10,11 +15,31 @@ export default function StudentAttendance() {
     api.get("/attendance").then(({ data }) => setRecords(data));
   }, []);
 
+  const downloadReport = async () => {
+    const token = localStorage.getItem("nl_token");
+    try {
+      const res = await fetch(`${API}/reports/student-card/${user.id}`, { headers: { Authorization: `Bearer ${token}` } });
+      const blob = await res.blob();
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(blob);
+      link.download = `nexlearn-report-${user.student_id || user.id}.pdf`;
+      link.click();
+      toast.success("Report downloaded");
+    } catch {
+      toast.error("Download failed");
+    }
+  };
+
   return (
     <div data-testid="student-attendance-page" className="space-y-8">
-      <div>
-        <div className="overline">Attendance</div>
-        <h1 className="font-display text-3xl font-bold tracking-tight mt-2">My Attendance</h1>
+      <div className="flex items-end justify-between">
+        <div>
+          <div className="overline">Attendance</div>
+          <h1 className="font-display text-3xl font-bold tracking-tight mt-2">My Attendance</h1>
+        </div>
+        <Button onClick={downloadReport} className="bg-[#002FA7] hover:bg-[#002480] text-white" data-testid="download-my-report">
+          <Download size={14} className="mr-1.5" /> My Report Card
+        </Button>
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">

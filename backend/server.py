@@ -240,6 +240,10 @@ class BatchCreate(BaseModel):
     start_date: Optional[str] = ""
     end_date: Optional[str] = ""
 
+class LiveRecordingAttach(BaseModel):
+    recording_url: str
+    duration_min: Optional[int] = None
+
 # -----------------------------------------------------------------------------
 # Helpers
 # -----------------------------------------------------------------------------
@@ -753,9 +757,54 @@ async def list_live(subject_id: Optional[str] = None, user: dict = Depends(get_c
 @api.post("/live-classes")
 async def create_live(body: LiveClassCreate, user: dict = Depends(require_roles("admin", "trainer"))):
     doc = body.model_dump()
-    doc.update({"id": new_id(), "created_by": user["id"], "created_at": now_iso()})
+    doc.update({
+        "id": new_id(),
+        "created_by": user["id"],
+        "recording_url": "",
+        "created_at": now_iso(),
+    })
     await db.live_classes.insert_one(doc)
+    # Auto-notify enrolled students of this subject
+    enrolled = await db.users.find({"role": "student", "subject_ids": body.subject_id}, {"_id": 0}).to_list(2000)
+    subject = await db.subjects.find_one({"id": body.subject_id}, {"_id": 0})
+    subj_name = subject["name"] if subject else "your subject"
+    if enrolled:
+        notif = {
+            "id": new_id(),
+            "title": f"New live class · {body.title}",
+            "message": f"{subj_name} live class scheduled for {body.scheduled_at}. Join link will be active at start time.",
+            "target_role": "student",
+            "subject_id": body.subject_id,
+            "live_class_id": doc["id"],
+            "created_by": user["id"],
+            "created_by_name": user["name"],
+            "created_at": now_iso(),
+        }
+        await db.notifications.insert_one(notif)
     return {k: v for k, v in doc.items() if k != "_id"}
+
+@api.post("/live-classes/{class_id}/recording")
+async def attach_recording(class_id: str, body: LiveRecordingAttach, user: dict = Depends(require_roles("admin", "trainer"))):
+    update = {"recording_url": body.recording_url}
+    if body.duration_min:
+        update["duration_min"] = body.duration_min
+    res = await db.live_classes.update_one({"id": class_id}, {"$set": update})
+    if res.matched_count == 0:
+        raise HTTPException(404, "Live class not found")
+    lc = await db.live_classes.find_one({"id": class_id}, {"_id": 0})
+    # Also save as a video material so it appears under subject videos automatically
+    await db.materials.insert_one({
+        "id": new_id(),
+        "subject_id": lc["subject_id"],
+        "title": f"Recording · {lc['title']}",
+        "type": "video",
+        "content": body.recording_url,
+        "file_path": "",
+        "uploaded_by": user["id"],
+        "uploaded_by_name": user["name"],
+        "created_at": now_iso(),
+    })
+    return lc
 
 @api.delete("/live-classes/{class_id}")
 async def delete_live(class_id: str, _: dict = Depends(require_roles("admin", "trainer"))):
@@ -1139,6 +1188,202 @@ async def ws_chat(websocket: WebSocket, subject_id: str, token: Optional[str] = 
 @api.get("/")
 async def root():
     return {"app": "NexLearn", "status": "ok"}
+
+# -----------------------------------------------------------------------------
+# Reports
+# -----------------------------------------------------------------------------
+@api.get("/reports/attendance-monthly")
+async def attendance_monthly(month: Optional[str] = None, subject_id: Optional[str] = None, _: dict = Depends(require_roles("admin", "trainer"))):
+    """month = 'YYYY-MM'. Returns per-student attendance % grouped by subject."""
+    if not month:
+        month = datetime.now(timezone.utc).strftime("%Y-%m")
+    q = {"date": {"$regex": f"^{month}"}}
+    if subject_id:
+        q["subject_id"] = subject_id
+    records = await db.attendance.find(q, {"_id": 0}).to_list(10000)
+    # group by (subject_id, student_id)
+    groups: dict = {}
+    for r in records:
+        k = (r["subject_id"], r["student_id"])
+        g = groups.setdefault(k, {"total": 0, "present": 0, "absent": 0, "late": 0})
+        g["total"] += 1
+        s = r.get("status", "present")
+        if s in g:
+            g[s] += 1
+    # join names
+    sids = list({k[0] for k in groups})
+    stids = list({k[1] for k in groups})
+    subjects = {s["id"]: s["name"] for s in await db.subjects.find({"id": {"$in": sids}}, {"_id": 0}).to_list(200)}
+    students = {u["id"]: u for u in await db.users.find({"id": {"$in": stids}}, {"_id": 0}).to_list(2000)}
+    rows = []
+    for (sid_, stid_), g in groups.items():
+        u = students.get(stid_, {})
+        pct = round((g["present"] / g["total"]) * 100, 1) if g["total"] else 0
+        rows.append({
+            "subject_id": sid_,
+            "subject_name": subjects.get(sid_, "Unknown"),
+            "student_id": stid_,
+            "student_name": u.get("name", "Unknown"),
+            "student_code": u.get("student_id", ""),
+            "percentage": pct,
+            **g,
+        })
+    rows.sort(key=lambda r: (r["subject_name"], -r["percentage"]))
+    return {"month": month, "rows": rows}
+
+@api.get("/reports/batch-analytics/{batch_id}")
+async def batch_analytics(batch_id: str, _: dict = Depends(require_roles("admin", "trainer"))):
+    batch = await db.batches.find_one({"id": batch_id}, {"_id": 0})
+    if not batch:
+        raise HTTPException(404, "Batch not found")
+    student_ids = batch.get("student_ids", [])
+    subject_ids = batch.get("course_subject_ids", [])
+    students = await db.users.find({"id": {"$in": student_ids}}, {"_id": 0}).to_list(2000)
+    # Attendance per student across batch subjects
+    att = await db.attendance.find({"student_id": {"$in": student_ids}, "subject_id": {"$in": subject_ids}}, {"_id": 0}).to_list(20000)
+    att_by_student: dict = {}
+    for r in att:
+        g = att_by_student.setdefault(r["student_id"], {"total": 0, "present": 0})
+        g["total"] += 1
+        if r.get("status") == "present":
+            g["present"] += 1
+    # Submissions per student
+    subs = await db.submissions.find({"student_id": {"$in": student_ids}}, {"_id": 0}).to_list(20000)
+    sub_by_student: dict = {}
+    for s in subs:
+        g = sub_by_student.setdefault(s["student_id"], {"submitted": 0, "graded": 0, "total_score": 0, "graded_count": 0})
+        g["submitted"] += 1
+        if s.get("graded"):
+            g["graded"] += 1
+            g["total_score"] += s.get("marks", 0) or 0
+            g["graded_count"] += 1
+    # Exam attempts
+    exams = await db.exam_attempts.find({"student_id": {"$in": student_ids}}, {"_id": 0}).to_list(20000)
+    exam_by_student: dict = {}
+    for e in exams:
+        g = exam_by_student.setdefault(e["student_id"], {"count": 0, "total_score": 0})
+        g["count"] += 1
+        g["total_score"] += e.get("score", 0)
+    rows = []
+    for st in students:
+        a = att_by_student.get(st["id"], {"total": 0, "present": 0})
+        s = sub_by_student.get(st["id"], {"submitted": 0, "graded": 0, "total_score": 0, "graded_count": 0})
+        e = exam_by_student.get(st["id"], {"count": 0, "total_score": 0})
+        rows.append({
+            "student_id": st["id"],
+            "name": st["name"],
+            "student_code": st.get("student_id", ""),
+            "attendance_pct": round((a["present"] / a["total"]) * 100, 1) if a["total"] else 0,
+            "assignments_submitted": s["submitted"],
+            "avg_assignment_score": round(s["total_score"] / s["graded_count"], 1) if s["graded_count"] else 0,
+            "exams_taken": e["count"],
+            "avg_exam_score": round(e["total_score"] / e["count"], 1) if e["count"] else 0,
+        })
+    rows.sort(key=lambda r: -r["attendance_pct"])
+    return {
+        "batch": batch,
+        "rows": rows,
+        "summary": {
+            "students": len(rows),
+            "avg_attendance": round(sum(r["attendance_pct"] for r in rows) / len(rows), 1) if rows else 0,
+            "avg_assignment": round(sum(r["avg_assignment_score"] for r in rows) / len(rows), 1) if rows else 0,
+            "avg_exam": round(sum(r["avg_exam_score"] for r in rows) / len(rows), 1) if rows else 0,
+        },
+    }
+
+@api.get("/reports/student-card/{student_id}")
+async def student_report_pdf(student_id: str, user: dict = Depends(get_current_user)):
+    """Generate a PDF report card for a student. Students can only fetch their own."""
+    if user["role"] == "student" and user["id"] != student_id:
+        raise HTTPException(403, "Cannot access other students' reports")
+    st = await db.users.find_one({"id": student_id}, {"_id": 0, "password_hash": 0})
+    if not st:
+        raise HTTPException(404, "Student not found")
+    # Aggregate
+    summary = []
+    records = await db.attendance.find({"student_id": student_id}, {"_id": 0}).to_list(10000)
+    by_sub: dict = {}
+    for r in records:
+        g = by_sub.setdefault(r["subject_id"], {"total": 0, "present": 0})
+        g["total"] += 1
+        if r.get("status") == "present":
+            g["present"] += 1
+    sids = list(by_sub.keys())
+    sname = {s["id"]: s["name"] for s in await db.subjects.find({"id": {"$in": sids}}, {"_id": 0}).to_list(200)} if sids else {}
+    for sid_, g in by_sub.items():
+        pct = round((g["present"] / g["total"]) * 100, 1) if g["total"] else 0
+        summary.append({"subject": sname.get(sid_, "Unknown"), "present": g["present"], "total": g["total"], "pct": pct})
+
+    sub_docs = await db.submissions.find({"student_id": student_id, "graded": True}, {"_id": 0}).to_list(2000)
+    exam_docs = await db.exam_attempts.find({"student_id": student_id}, {"_id": 0}).to_list(2000)
+    avg_assn = round(sum(s.get("marks", 0) for s in sub_docs) / len(sub_docs), 1) if sub_docs else 0
+    avg_exam = round(sum(e.get("score", 0) for e in exam_docs) / len(exam_docs), 1) if exam_docs else 0
+
+    # Build PDF
+    from io import BytesIO
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.units import cm
+    from reportlab.lib import colors as rc
+    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
+    from reportlab.lib.styles import getSampleStyleSheet
+
+    buf = BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=1.8*cm, rightMargin=1.8*cm, topMargin=2*cm, bottomMargin=1.8*cm)
+    styles = getSampleStyleSheet()
+    elems = []
+    elems.append(Paragraph("<b>NexLearn — Student Progress Report</b>", styles["Title"]))
+    elems.append(Spacer(1, 0.3*cm))
+    elems.append(Paragraph(f"<b>Name:</b> {st['name']} &nbsp;&nbsp; <b>Student ID:</b> {st.get('student_id') or '—'}", styles["Normal"]))
+    elems.append(Paragraph(f"<b>Email:</b> {st['email']} &nbsp;&nbsp; <b>Generated:</b> {datetime.now(timezone.utc).strftime('%Y-%m-%d')}", styles["Normal"]))
+    elems.append(Spacer(1, 0.5*cm))
+
+    elems.append(Paragraph("<b>Attendance Summary</b>", styles["Heading3"]))
+    if summary:
+        data = [["Subject", "Present", "Total", "%"]] + [[r["subject"], r["present"], r["total"], f"{r['pct']}%"] for r in summary]
+        t = Table(data, colWidths=[8*cm, 2.5*cm, 2.5*cm, 2*cm])
+        t.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), rc.HexColor("#002FA7")),
+            ("TEXTCOLOR", (0, 0), (-1, 0), rc.white),
+            ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+            ("GRID", (0, 0), (-1, -1), 0.4, rc.grey),
+            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [rc.white, rc.HexColor("#F8FAFC")]),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("ALIGN", (1, 0), (-1, -1), "CENTER"),
+        ]))
+        elems.append(t)
+    else:
+        elems.append(Paragraph("<i>No attendance recorded yet.</i>", styles["Normal"]))
+    elems.append(Spacer(1, 0.5*cm))
+
+    elems.append(Paragraph("<b>Academic Performance</b>", styles["Heading3"]))
+    perf = [
+        ["Metric", "Value"],
+        ["Assignments graded", str(len(sub_docs))],
+        ["Average assignment score", str(avg_assn)],
+        ["Exams attempted", str(len(exam_docs))],
+        ["Average exam score (%)", str(avg_exam)],
+    ]
+    t2 = Table(perf, colWidths=[10*cm, 5*cm])
+    t2.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), rc.HexColor("#002FA7")),
+        ("TEXTCOLOR", (0, 0), (-1, 0), rc.white),
+        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+        ("GRID", (0, 0), (-1, -1), 0.4, rc.grey),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [rc.white, rc.HexColor("#F8FAFC")]),
+    ]))
+    elems.append(t2)
+    elems.append(Spacer(1, 0.8*cm))
+    elems.append(Paragraph("<i>This is an auto-generated report by NexLearn LMS.</i>", styles["Italic"]))
+
+    doc.build(elems)
+    pdf_bytes = buf.getvalue()
+    buf.close()
+    fname = st.get("student_id") or st["id"]
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'inline; filename="report-{fname}.pdf"'},
+    )
 
 # -----------------------------------------------------------------------------
 # Notifications

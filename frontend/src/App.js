@@ -32,6 +32,7 @@ import JobsManagement from "@/pages/admin/JobsManagement";
 import DevicesAdmin from "@/pages/admin/DevicesAdmin";
 import NotificationsAdmin from "@/pages/admin/NotificationsAdmin";
 import BatchesAdmin from "@/pages/admin/BatchesAdmin";
+import ReportsAdmin from "@/pages/admin/ReportsAdmin";
 
 function HomeRedirect() {
   const { user } = useAuth();
@@ -87,6 +88,7 @@ function App() {
             <Route path="admin/devices" element={<ProtectedRoute roles={["admin"]}><DevicesAdmin /></ProtectedRoute>} />
             <Route path="admin/jobs" element={<ProtectedRoute roles={["admin"]}><JobsManagement /></ProtectedRoute>} />
             <Route path="admin/analytics" element={<ProtectedRoute roles={["admin"]}><AdminDashboard /></ProtectedRoute>} />
+            <Route path="admin/reports" element={<ProtectedRoute roles={["admin"]}><ReportsAdmin /></ProtectedRoute>} />
           </Route>
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>

@@ -16,6 +16,7 @@ const linksByRole = {
     { to: "/admin/devices", label: "Devices", icon: Shield },
     { to: "/admin/jobs", label: "Placements", icon: Briefcase },
     { to: "/admin/analytics", label: "Analytics", icon: BarChart3 },
+    { to: "/admin/reports", label: "Reports", icon: BarChart3 },
   ],
   trainer: [
     { to: "/", label: "Dashboard", icon: LayoutDashboard },
