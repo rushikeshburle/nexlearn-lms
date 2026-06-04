@@ -444,8 +444,7 @@ async def list_subjects(user: dict = Depends(get_current_user)):
     # filter for students by enrolled
     if user["role"] == "student":
         enrolled = set(user.get("subject_ids", []))
-        if enrolled:
-            subjects = [s for s in subjects if s["id"] in enrolled]
+        subjects = [s for s in subjects if s["id"] in enrolled]
     elif user["role"] == "trainer":
         subjects = [s for s in subjects if s.get("trainer_id") == user["id"] or s["id"] in user.get("subject_ids", [])]
     # attach trainer name
@@ -820,6 +819,10 @@ async def analytics_summary(_: dict = Depends(require_roles("admin"))):
         "enrollments": enrollments,
     }
 
+@api.get("/")
+async def root():
+    return {"app": "NexLearn", "status": "ok"}
+
 # -----------------------------------------------------------------------------
 # Mount
 # -----------------------------------------------------------------------------
@@ -832,7 +835,3 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-@api.get("/")
-async def root():
-    return {"app": "NexLearn", "status": "ok"}
