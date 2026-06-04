@@ -1,89 +1,838 @@
-from fastapi import FastAPI, APIRouter
 from dotenv import load_dotenv
-from starlette.middleware.cors import CORSMiddleware
-from motor.motor_asyncio import AsyncIOMotorClient
-import os
-import logging
 from pathlib import Path
-from pydantic import BaseModel, Field, ConfigDict
-from typing import List
-import uuid
-from datetime import datetime, timezone
-
 
 ROOT_DIR = Path(__file__).parent
-load_dotenv(ROOT_DIR / '.env')
+load_dotenv(ROOT_DIR / ".env")
 
-# MongoDB connection
-mongo_url = os.environ['MONGO_URL']
-client = AsyncIOMotorClient(mongo_url)
-db = client[os.environ['DB_NAME']]
+import os
+import uuid
+import logging
+import bcrypt
+import jwt as pyjwt
+import requests
+from datetime import datetime, timezone, timedelta
+from typing import List, Optional, Literal
 
-# Create the main app without a prefix
-app = FastAPI()
+from fastapi import FastAPI, APIRouter, HTTPException, Depends, Request, UploadFile, File, Form, Query, Response
+from fastapi.responses import StreamingResponse
+from starlette.middleware.cors import CORSMiddleware
+from motor.motor_asyncio import AsyncIOMotorClient
+from pydantic import BaseModel, Field, EmailStr
 
-# Create a router with the /api prefix
-api_router = APIRouter(prefix="/api")
+# -----------------------------------------------------------------------------
+# Config / DB
+# -----------------------------------------------------------------------------
+MONGO_URL = os.environ["MONGO_URL"]
+DB_NAME = os.environ["DB_NAME"]
+JWT_SECRET = os.environ["JWT_SECRET"]
+JWT_ALG = "HS256"
+APP_NAME = os.environ.get("APP_NAME", "nexlearn")
+EMERGENT_LLM_KEY = os.environ.get("EMERGENT_LLM_KEY", "")
+STORAGE_URL = "https://integrations.emergentagent.com/objstore/api/v1/storage"
 
+client = AsyncIOMotorClient(MONGO_URL)
+db = client[DB_NAME]
 
-# Define Models
-class StatusCheck(BaseModel):
-    model_config = ConfigDict(extra="ignore")  # Ignore MongoDB's _id field
-    
-    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    client_name: str
-    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+app = FastAPI(title="NexLearn API")
+api = APIRouter(prefix="/api")
 
-class StatusCheckCreate(BaseModel):
-    client_name: str
+logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
+logger = logging.getLogger("nexlearn")
 
-# Add your routes to the router instead of directly to app
-@api_router.get("/")
-async def root():
-    return {"message": "Hello World"}
+# -----------------------------------------------------------------------------
+# Object Storage
+# -----------------------------------------------------------------------------
+_storage_key: Optional[str] = None
 
-@api_router.post("/status", response_model=StatusCheck)
-async def create_status_check(input: StatusCheckCreate):
-    status_dict = input.model_dump()
-    status_obj = StatusCheck(**status_dict)
-    
-    # Convert to dict and serialize datetime to ISO string for MongoDB
-    doc = status_obj.model_dump()
-    doc['timestamp'] = doc['timestamp'].isoformat()
-    
-    _ = await db.status_checks.insert_one(doc)
-    return status_obj
+def init_storage() -> Optional[str]:
+    global _storage_key
+    if _storage_key:
+        return _storage_key
+    if not EMERGENT_LLM_KEY:
+        return None
+    try:
+        r = requests.post(f"{STORAGE_URL}/init", json={"emergent_key": EMERGENT_LLM_KEY}, timeout=30)
+        r.raise_for_status()
+        _storage_key = r.json()["storage_key"]
+        return _storage_key
+    except Exception as e:
+        logger.error(f"Storage init failed: {e}")
+        return None
 
-@api_router.get("/status", response_model=List[StatusCheck])
-async def get_status_checks():
-    # Exclude MongoDB's _id field from the query results
-    status_checks = await db.status_checks.find({}, {"_id": 0}).to_list(1000)
-    
-    # Convert ISO string timestamps back to datetime objects
-    for check in status_checks:
-        if isinstance(check['timestamp'], str):
-            check['timestamp'] = datetime.fromisoformat(check['timestamp'])
-    
-    return status_checks
+def put_object(path: str, data: bytes, content_type: str) -> dict:
+    key = init_storage()
+    if not key:
+        raise HTTPException(500, "Storage not initialized")
+    r = requests.put(
+        f"{STORAGE_URL}/objects/{path}",
+        headers={"X-Storage-Key": key, "Content-Type": content_type},
+        data=data, timeout=180,
+    )
+    r.raise_for_status()
+    return r.json()
 
-# Include the router in the main app
-app.include_router(api_router)
+def get_object(path: str):
+    key = init_storage()
+    if not key:
+        raise HTTPException(500, "Storage not initialized")
+    r = requests.get(f"{STORAGE_URL}/objects/{path}", headers={"X-Storage-Key": key}, timeout=120)
+    r.raise_for_status()
+    return r.content, r.headers.get("Content-Type", "application/octet-stream")
+
+# -----------------------------------------------------------------------------
+# Auth helpers
+# -----------------------------------------------------------------------------
+def hash_password(pw: str) -> str:
+    return bcrypt.hashpw(pw.encode(), bcrypt.gensalt()).decode()
+
+def verify_password(pw: str, hashed: str) -> bool:
+    try:
+        return bcrypt.checkpw(pw.encode(), hashed.encode())
+    except Exception:
+        return False
+
+def create_token(user_id: str, role: str, ttl_minutes: int = 60 * 24 * 7) -> str:
+    payload = {
+        "sub": user_id,
+        "role": role,
+        "exp": datetime.now(timezone.utc) + timedelta(minutes=ttl_minutes),
+        "iat": datetime.now(timezone.utc),
+    }
+    return pyjwt.encode(payload, JWT_SECRET, algorithm=JWT_ALG)
+
+async def get_current_user(request: Request) -> dict:
+    token = request.cookies.get("access_token")
+    if not token:
+        auth = request.headers.get("Authorization", "")
+        if auth.startswith("Bearer "):
+            token = auth[7:]
+    if not token:
+        raise HTTPException(401, "Not authenticated")
+    try:
+        payload = pyjwt.decode(token, JWT_SECRET, algorithms=[JWT_ALG])
+    except pyjwt.ExpiredSignatureError:
+        raise HTTPException(401, "Token expired")
+    except pyjwt.InvalidTokenError:
+        raise HTTPException(401, "Invalid token")
+    user = await db.users.find_one({"id": payload["sub"]}, {"password_hash": 0, "_id": 0})
+    if not user:
+        raise HTTPException(401, "User not found")
+    return user
+
+def require_roles(*roles: str):
+    async def _checker(user: dict = Depends(get_current_user)) -> dict:
+        if user.get("role") not in roles:
+            raise HTTPException(403, f"Requires role: {', '.join(roles)}")
+        return user
+    return _checker
+
+# -----------------------------------------------------------------------------
+# Models
+# -----------------------------------------------------------------------------
+Role = Literal["admin", "trainer", "student"]
+
+class UserCreate(BaseModel):
+    name: str
+    email: EmailStr
+    phone: Optional[str] = None
+    role: Role
+    student_id: Optional[str] = None
+    subject_ids: List[str] = []  # subjects assigned (trainer) or enrolled (student)
+    password: Optional[str] = None  # if not provided, admin sees temp password
+
+class UserOut(BaseModel):
+    id: str
+    name: str
+    email: EmailStr
+    phone: Optional[str] = None
+    role: Role
+    student_id: Optional[str] = None
+    subject_ids: List[str] = []
+    must_change_password: bool = False
+    created_at: str
+
+class LoginRequest(BaseModel):
+    email: str
+    password: str
+
+class SignupRequest(BaseModel):
+    name: str
+    email: EmailStr
+    phone: Optional[str] = None
+    password: str
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str
+    new_password: str
+
+class SubjectCreate(BaseModel):
+    name: str
+    code: str
+    description: Optional[str] = ""
+    cover_image: Optional[str] = ""
+    trainer_id: Optional[str] = None
+
+class MaterialCreate(BaseModel):
+    subject_id: str
+    title: str
+    type: Literal["note", "pdf", "video", "link"]
+    content: Optional[str] = ""  # text for notes, URL for links/videos
+    file_path: Optional[str] = ""  # storage path if uploaded
+
+class AssignmentCreate(BaseModel):
+    subject_id: str
+    title: str
+    description: str
+    deadline: str  # ISO datetime
+    max_marks: int = 100
+
+class SubmissionCreate(BaseModel):
+    assignment_id: str
+    content: str = ""
+    file_path: Optional[str] = ""
+
+class SubmissionGrade(BaseModel):
+    marks: int
+    feedback: str = ""
+
+class AttendanceMark(BaseModel):
+    subject_id: str
+    date: str  # YYYY-MM-DD
+    records: List[dict]  # [{student_id, status: "present"|"absent"|"late"}]
+
+class ChatMessageCreate(BaseModel):
+    subject_id: str
+    text: str
+
+class LiveClassCreate(BaseModel):
+    subject_id: str
+    title: str
+    link: str
+    scheduled_at: str  # ISO
+    duration_min: int = 60
+
+class JobCreate(BaseModel):
+    title: str
+    company: str
+    location: str
+    type: Literal["job", "internship"]
+    description: str
+    salary: Optional[str] = ""
+    apply_link: Optional[str] = ""
+    deadline: Optional[str] = ""
+
+class JobApplicationCreate(BaseModel):
+    job_id: str
+    cover_note: str = ""
+    resume_path: Optional[str] = ""
+
+# -----------------------------------------------------------------------------
+# Helpers
+# -----------------------------------------------------------------------------
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+def new_id() -> str:
+    return str(uuid.uuid4())
+
+def public_user(u: dict) -> dict:
+    return {
+        "id": u["id"],
+        "name": u["name"],
+        "email": u["email"],
+        "phone": u.get("phone"),
+        "role": u["role"],
+        "student_id": u.get("student_id"),
+        "subject_ids": u.get("subject_ids", []),
+        "must_change_password": u.get("must_change_password", False),
+        "created_at": u.get("created_at", now_iso()),
+    }
+
+# -----------------------------------------------------------------------------
+# Startup: indexes + admin seed + default subjects
+# -----------------------------------------------------------------------------
+@app.on_event("startup")
+async def startup():
+    await db.users.create_index("email", unique=True)
+    await db.users.create_index("id", unique=True)
+    await db.users.create_index("student_id")
+    await db.subjects.create_index("code", unique=True)
+    await db.subjects.create_index("id", unique=True)
+    await db.materials.create_index("subject_id")
+    await db.assignments.create_index("subject_id")
+    await db.submissions.create_index([("assignment_id", 1), ("student_id", 1)])
+    await db.attendance.create_index([("subject_id", 1), ("date", 1), ("student_id", 1)])
+    await db.chat.create_index([("subject_id", 1), ("created_at", 1)])
+    await db.live_classes.create_index("subject_id")
+    await db.jobs.create_index("created_at")
+    await db.applications.create_index([("job_id", 1), ("student_id", 1)])
+
+    # seed admin
+    admin_email = os.environ.get("ADMIN_EMAIL", "admin@nexlearn.com")
+    admin_password = os.environ.get("ADMIN_PASSWORD", "Admin@123")
+    existing = await db.users.find_one({"email": admin_email})
+    if not existing:
+        await db.users.insert_one({
+            "id": new_id(),
+            "name": "Administrator",
+            "email": admin_email,
+            "role": "admin",
+            "password_hash": hash_password(admin_password),
+            "phone": None,
+            "subject_ids": [],
+            "must_change_password": False,
+            "created_at": now_iso(),
+        })
+        logger.info(f"Seeded admin: {admin_email}")
+    elif not verify_password(admin_password, existing.get("password_hash", "")):
+        await db.users.update_one({"email": admin_email}, {"$set": {"password_hash": hash_password(admin_password)}})
+        logger.info("Updated admin password from env")
+
+    # seed default subjects
+    default_subjects = [
+        {"name": "Python Full Stack", "code": "PFS", "description": "Python, Django, React full stack"},
+        {"name": "Data Analyst", "code": "DA", "description": "SQL, Excel, Python, Tableau"},
+        {"name": "AI & ML", "code": "AIML", "description": "Machine Learning, Deep Learning, NLP"},
+        {"name": "Java Full Stack", "code": "JFS", "description": "Java, Spring Boot, React"},
+        {"name": "Power BI", "code": "PBI", "description": "Power BI, DAX, Data Modeling"},
+    ]
+    for s in default_subjects:
+        if not await db.subjects.find_one({"code": s["code"]}):
+            await db.subjects.insert_one({
+                "id": new_id(),
+                "name": s["name"],
+                "code": s["code"],
+                "description": s["description"],
+                "cover_image": "",
+                "trainer_id": None,
+                "created_at": now_iso(),
+            })
+
+    init_storage()
+    logger.info("NexLearn API started")
+
+@app.on_event("shutdown")
+async def shutdown():
+    client.close()
+
+# -----------------------------------------------------------------------------
+# Auth endpoints
+# -----------------------------------------------------------------------------
+@api.post("/auth/signup")
+async def signup(req: SignupRequest, response: Response):
+    email = req.email.lower().strip()
+    if len(req.password) < 6:
+        raise HTTPException(400, "Password must be at least 6 characters")
+    if await db.users.find_one({"email": email}):
+        raise HTTPException(400, "Email already registered. Please sign in.")
+    count = await db.users.count_documents({"role": "student"})
+    student_id = f"NEX{1000 + count + 1}"
+    user_doc = {
+        "id": new_id(),
+        "name": req.name.strip(),
+        "email": email,
+        "phone": req.phone,
+        "role": "student",
+        "student_id": student_id,
+        "subject_ids": [],
+        "password_hash": hash_password(req.password),
+        "must_change_password": False,
+        "created_at": now_iso(),
+    }
+    await db.users.insert_one(user_doc)
+    token = create_token(user_doc["id"], user_doc["role"])
+    response.set_cookie("access_token", token, httponly=True, secure=False, samesite="lax", max_age=60*60*24*7, path="/")
+    return {"token": token, "user": public_user(user_doc)}
+
+@api.post("/auth/login")
+async def login(req: LoginRequest, response: Response):
+    user = await db.users.find_one({"email": req.email.lower().strip()})
+    if not user or not verify_password(req.password, user.get("password_hash", "")):
+        raise HTTPException(401, "Invalid email or password")
+    token = create_token(user["id"], user["role"])
+    response.set_cookie("access_token", token, httponly=True, secure=False, samesite="lax", max_age=60*60*24*7, path="/")
+    return {"token": token, "user": public_user(user)}
+
+@api.post("/auth/logout")
+async def logout(response: Response):
+    response.delete_cookie("access_token", path="/")
+    return {"ok": True}
+
+@api.get("/auth/me")
+async def me(user: dict = Depends(get_current_user)):
+    return public_user(user)
+
+@api.post("/auth/change-password")
+async def change_password(req: ChangePasswordRequest, user: dict = Depends(get_current_user)):
+    db_user = await db.users.find_one({"id": user["id"]})
+    if not verify_password(req.current_password, db_user.get("password_hash", "")):
+        raise HTTPException(400, "Current password is incorrect")
+    if len(req.new_password) < 6:
+        raise HTTPException(400, "New password must be at least 6 characters")
+    await db.users.update_one({"id": user["id"]}, {"$set": {
+        "password_hash": hash_password(req.new_password),
+        "must_change_password": False,
+    }})
+    return {"ok": True}
+
+# -----------------------------------------------------------------------------
+# Admin: User management
+# -----------------------------------------------------------------------------
+@api.get("/users")
+async def list_users(role: Optional[str] = None, _: dict = Depends(require_roles("admin", "trainer"))):
+    q = {}
+    if role:
+        q["role"] = role
+    users = await db.users.find(q, {"password_hash": 0, "_id": 0}).sort("created_at", -1).to_list(2000)
+    return [public_user(u) for u in users]
+
+@api.post("/users")
+async def create_user(body: UserCreate, _: dict = Depends(require_roles("admin"))):
+    email = body.email.lower().strip()
+    if await db.users.find_one({"email": email}):
+        raise HTTPException(400, "Email already exists")
+    temp_password = body.password or f"Welcome@{uuid.uuid4().hex[:6]}"
+    student_id = body.student_id
+    if body.role == "student" and not student_id:
+        count = await db.users.count_documents({"role": "student"})
+        student_id = f"NEX{1000 + count + 1}"
+    user_doc = {
+        "id": new_id(),
+        "name": body.name,
+        "email": email,
+        "phone": body.phone,
+        "role": body.role,
+        "student_id": student_id,
+        "subject_ids": body.subject_ids,
+        "password_hash": hash_password(temp_password),
+        "must_change_password": True,
+        "created_at": now_iso(),
+    }
+    await db.users.insert_one(user_doc)
+    return {"user": public_user(user_doc), "temp_password": temp_password}
+
+@api.patch("/users/{user_id}")
+async def update_user(user_id: str, body: dict, _: dict = Depends(require_roles("admin"))):
+    allowed = {k: v for k, v in body.items() if k in {"name", "phone", "subject_ids", "student_id"}}
+    if "password" in body and body["password"]:
+        allowed["password_hash"] = hash_password(body["password"])
+        allowed["must_change_password"] = True
+    await db.users.update_one({"id": user_id}, {"$set": allowed})
+    u = await db.users.find_one({"id": user_id}, {"password_hash": 0, "_id": 0})
+    return public_user(u)
+
+@api.delete("/users/{user_id}")
+async def delete_user(user_id: str, _: dict = Depends(require_roles("admin"))):
+    await db.users.delete_one({"id": user_id})
+    return {"ok": True}
+
+@api.post("/users/{user_id}/reset-password")
+async def reset_password(user_id: str, _: dict = Depends(require_roles("admin"))):
+    temp = f"Reset@{uuid.uuid4().hex[:6]}"
+    await db.users.update_one({"id": user_id}, {"$set": {
+        "password_hash": hash_password(temp),
+        "must_change_password": True,
+    }})
+    return {"temp_password": temp}
+
+# -----------------------------------------------------------------------------
+# Subjects
+# -----------------------------------------------------------------------------
+@api.get("/subjects")
+async def list_subjects(user: dict = Depends(get_current_user)):
+    subjects = await db.subjects.find({}, {"_id": 0}).sort("created_at", 1).to_list(500)
+    # filter for students by enrolled
+    if user["role"] == "student":
+        enrolled = set(user.get("subject_ids", []))
+        if enrolled:
+            subjects = [s for s in subjects if s["id"] in enrolled]
+    elif user["role"] == "trainer":
+        subjects = [s for s in subjects if s.get("trainer_id") == user["id"] or s["id"] in user.get("subject_ids", [])]
+    # attach trainer name
+    trainer_ids = {s.get("trainer_id") for s in subjects if s.get("trainer_id")}
+    trainers = {t["id"]: t["name"] for t in await db.users.find({"id": {"$in": list(trainer_ids)}}, {"_id": 0}).to_list(100)} if trainer_ids else {}
+    for s in subjects:
+        s["trainer_name"] = trainers.get(s.get("trainer_id"), "Unassigned")
+    return subjects
+
+@api.get("/subjects/{subject_id}")
+async def get_subject(subject_id: str, _: dict = Depends(get_current_user)):
+    s = await db.subjects.find_one({"id": subject_id}, {"_id": 0})
+    if not s:
+        raise HTTPException(404, "Subject not found")
+    if s.get("trainer_id"):
+        t = await db.users.find_one({"id": s["trainer_id"]}, {"_id": 0})
+        s["trainer_name"] = t["name"] if t else "Unassigned"
+    else:
+        s["trainer_name"] = "Unassigned"
+    return s
+
+@api.post("/subjects")
+async def create_subject(body: SubjectCreate, _: dict = Depends(require_roles("admin"))):
+    if await db.subjects.find_one({"code": body.code}):
+        raise HTTPException(400, "Subject code exists")
+    doc = {
+        "id": new_id(),
+        "name": body.name,
+        "code": body.code,
+        "description": body.description or "",
+        "cover_image": body.cover_image or "",
+        "trainer_id": body.trainer_id,
+        "created_at": now_iso(),
+    }
+    await db.subjects.insert_one(doc)
+    return {k: v for k, v in doc.items() if k != "_id"}
+
+@api.patch("/subjects/{subject_id}")
+async def update_subject(subject_id: str, body: dict, _: dict = Depends(require_roles("admin"))):
+    allowed = {k: v for k, v in body.items() if k in {"name", "description", "cover_image", "trainer_id"}}
+    await db.subjects.update_one({"id": subject_id}, {"$set": allowed})
+    return await db.subjects.find_one({"id": subject_id}, {"_id": 0})
+
+@api.delete("/subjects/{subject_id}")
+async def delete_subject(subject_id: str, _: dict = Depends(require_roles("admin"))):
+    await db.subjects.delete_one({"id": subject_id})
+    return {"ok": True}
+
+# -----------------------------------------------------------------------------
+# Materials (notes, pdfs, videos, links)
+# -----------------------------------------------------------------------------
+@api.get("/materials")
+async def list_materials(subject_id: str = Query(...), _: dict = Depends(get_current_user)):
+    items = await db.materials.find({"subject_id": subject_id}, {"_id": 0}).sort("created_at", -1).to_list(1000)
+    return items
+
+@api.post("/materials")
+async def create_material(body: MaterialCreate, user: dict = Depends(require_roles("admin", "trainer"))):
+    doc = body.model_dump()
+    doc.update({"id": new_id(), "uploaded_by": user["id"], "uploaded_by_name": user["name"], "created_at": now_iso()})
+    await db.materials.insert_one(doc)
+    return {k: v for k, v in doc.items() if k != "_id"}
+
+@api.delete("/materials/{material_id}")
+async def delete_material(material_id: str, _: dict = Depends(require_roles("admin", "trainer"))):
+    await db.materials.delete_one({"id": material_id})
+    return {"ok": True}
+
+# -----------------------------------------------------------------------------
+# Upload
+# -----------------------------------------------------------------------------
+@api.post("/upload")
+async def upload(file: UploadFile = File(...), folder: str = Form("misc"), user: dict = Depends(get_current_user)):
+    ext = file.filename.rsplit(".", 1)[-1].lower() if "." in file.filename else "bin"
+    path = f"{APP_NAME}/{folder}/{user['id']}/{uuid.uuid4()}.{ext}"
+    data = await file.read()
+    result = put_object(path, data, file.content_type or "application/octet-stream")
+    await db.files.insert_one({
+        "id": new_id(),
+        "storage_path": result["path"],
+        "original_filename": file.filename,
+        "content_type": file.content_type,
+        "size": result.get("size", len(data)),
+        "uploaded_by": user["id"],
+        "folder": folder,
+        "is_deleted": False,
+        "created_at": now_iso(),
+    })
+    return {"path": result["path"], "size": result.get("size", len(data)), "filename": file.filename}
+
+@api.get("/files/{path:path}")
+async def download(path: str, user: dict = Depends(get_current_user)):
+    data, ctype = get_object(path)
+    return Response(content=data, media_type=ctype)
+
+# -----------------------------------------------------------------------------
+# Assignments
+# -----------------------------------------------------------------------------
+@api.get("/assignments")
+async def list_assignments(subject_id: Optional[str] = None, user: dict = Depends(get_current_user)):
+    q = {}
+    if subject_id:
+        q["subject_id"] = subject_id
+    elif user["role"] == "student":
+        q["subject_id"] = {"$in": user.get("subject_ids", [])}
+    items = await db.assignments.find(q, {"_id": 0}).sort("deadline", 1).to_list(500)
+    # attach submission status for student
+    if user["role"] == "student":
+        subs = await db.submissions.find({"student_id": user["id"], "assignment_id": {"$in": [a["id"] for a in items]}}, {"_id": 0}).to_list(500)
+        sub_map = {s["assignment_id"]: s for s in subs}
+        for a in items:
+            a["my_submission"] = sub_map.get(a["id"])
+    return items
+
+@api.post("/assignments")
+async def create_assignment(body: AssignmentCreate, user: dict = Depends(require_roles("admin", "trainer"))):
+    doc = body.model_dump()
+    doc.update({
+        "id": new_id(),
+        "created_by": user["id"],
+        "created_by_name": user["name"],
+        "created_at": now_iso(),
+    })
+    await db.assignments.insert_one(doc)
+    return {k: v for k, v in doc.items() if k != "_id"}
+
+@api.delete("/assignments/{assignment_id}")
+async def delete_assignment(assignment_id: str, _: dict = Depends(require_roles("admin", "trainer"))):
+    await db.assignments.delete_one({"id": assignment_id})
+    await db.submissions.delete_many({"assignment_id": assignment_id})
+    return {"ok": True}
+
+@api.post("/submissions")
+async def submit_assignment(body: SubmissionCreate, user: dict = Depends(require_roles("student"))):
+    existing = await db.submissions.find_one({"assignment_id": body.assignment_id, "student_id": user["id"]})
+    if existing:
+        await db.submissions.update_one(
+            {"id": existing["id"]},
+            {"$set": {"content": body.content, "file_path": body.file_path, "submitted_at": now_iso()}},
+        )
+        return await db.submissions.find_one({"id": existing["id"]}, {"_id": 0})
+    doc = {
+        "id": new_id(),
+        "assignment_id": body.assignment_id,
+        "student_id": user["id"],
+        "student_name": user["name"],
+        "content": body.content,
+        "file_path": body.file_path,
+        "submitted_at": now_iso(),
+        "marks": None,
+        "feedback": "",
+        "graded": False,
+    }
+    await db.submissions.insert_one(doc)
+    return {k: v for k, v in doc.items() if k != "_id"}
+
+@api.get("/submissions")
+async def list_submissions(assignment_id: str = Query(...), _: dict = Depends(require_roles("admin", "trainer"))):
+    items = await db.submissions.find({"assignment_id": assignment_id}, {"_id": 0}).to_list(1000)
+    return items
+
+@api.post("/submissions/{submission_id}/grade")
+async def grade_submission(submission_id: str, body: SubmissionGrade, _: dict = Depends(require_roles("admin", "trainer"))):
+    await db.submissions.update_one({"id": submission_id}, {"$set": {
+        "marks": body.marks, "feedback": body.feedback, "graded": True, "graded_at": now_iso(),
+    }})
+    return await db.submissions.find_one({"id": submission_id}, {"_id": 0})
+
+# -----------------------------------------------------------------------------
+# Attendance
+# -----------------------------------------------------------------------------
+@api.post("/attendance")
+async def mark_attendance(body: AttendanceMark, user: dict = Depends(require_roles("admin", "trainer"))):
+    for rec in body.records:
+        await db.attendance.update_one(
+            {"subject_id": body.subject_id, "date": body.date, "student_id": rec["student_id"]},
+            {"$set": {
+                "id": rec.get("id") or new_id(),
+                "subject_id": body.subject_id,
+                "date": body.date,
+                "student_id": rec["student_id"],
+                "status": rec.get("status", "present"),
+                "marked_by": user["id"],
+                "marked_at": now_iso(),
+            }},
+            upsert=True,
+        )
+    return {"ok": True, "count": len(body.records)}
+
+@api.get("/attendance")
+async def get_attendance(subject_id: Optional[str] = None, student_id: Optional[str] = None, date: Optional[str] = None, user: dict = Depends(get_current_user)):
+    q = {}
+    if subject_id: q["subject_id"] = subject_id
+    if date: q["date"] = date
+    if student_id:
+        q["student_id"] = student_id
+    elif user["role"] == "student":
+        q["student_id"] = user["id"]
+    items = await db.attendance.find(q, {"_id": 0}).sort("date", -1).to_list(2000)
+    return items
+
+@api.get("/attendance/summary")
+async def attendance_summary(student_id: Optional[str] = None, user: dict = Depends(get_current_user)):
+    sid = student_id if (student_id and user["role"] in {"admin", "trainer"}) else user["id"]
+    records = await db.attendance.find({"student_id": sid}, {"_id": 0}).to_list(5000)
+    by_subject: dict = {}
+    for r in records:
+        b = by_subject.setdefault(r["subject_id"], {"total": 0, "present": 0, "absent": 0, "late": 0})
+        b["total"] += 1
+        b[r.get("status", "present")] = b.get(r.get("status", "present"), 0) + 1
+    # join subject names
+    subj_ids = list(by_subject.keys())
+    subjects = await db.subjects.find({"id": {"$in": subj_ids}}, {"_id": 0}).to_list(100) if subj_ids else []
+    sname = {s["id"]: s["name"] for s in subjects}
+    out = []
+    for sid_, v in by_subject.items():
+        pct = round((v["present"] / v["total"]) * 100, 1) if v["total"] else 0
+        out.append({"subject_id": sid_, "subject_name": sname.get(sid_, "Unknown"), "percentage": pct, **v})
+    return out
+
+# -----------------------------------------------------------------------------
+# Chat (subject-wise)
+# -----------------------------------------------------------------------------
+@api.get("/chat")
+async def list_chat(subject_id: str = Query(...), user: dict = Depends(get_current_user)):
+    # access check
+    if user["role"] == "student" and subject_id not in user.get("subject_ids", []):
+        raise HTTPException(403, "Not enrolled in this subject")
+    msgs = await db.chat.find({"subject_id": subject_id}, {"_id": 0}).sort("created_at", 1).to_list(500)
+    return msgs
+
+@api.post("/chat")
+async def post_chat(body: ChatMessageCreate, user: dict = Depends(get_current_user)):
+    if user["role"] == "student" and body.subject_id not in user.get("subject_ids", []):
+        raise HTTPException(403, "Not enrolled in this subject")
+    doc = {
+        "id": new_id(),
+        "subject_id": body.subject_id,
+        "text": body.text,
+        "user_id": user["id"],
+        "user_name": user["name"],
+        "user_role": user["role"],
+        "created_at": now_iso(),
+    }
+    await db.chat.insert_one(doc)
+    return {k: v for k, v in doc.items() if k != "_id"}
+
+# -----------------------------------------------------------------------------
+# Live classes
+# -----------------------------------------------------------------------------
+@api.get("/live-classes")
+async def list_live(subject_id: Optional[str] = None, user: dict = Depends(get_current_user)):
+    q = {}
+    if subject_id:
+        q["subject_id"] = subject_id
+    elif user["role"] == "student":
+        q["subject_id"] = {"$in": user.get("subject_ids", [])}
+    items = await db.live_classes.find(q, {"_id": 0}).sort("scheduled_at", -1).to_list(200)
+    return items
+
+@api.post("/live-classes")
+async def create_live(body: LiveClassCreate, user: dict = Depends(require_roles("admin", "trainer"))):
+    doc = body.model_dump()
+    doc.update({"id": new_id(), "created_by": user["id"], "created_at": now_iso()})
+    await db.live_classes.insert_one(doc)
+    return {k: v for k, v in doc.items() if k != "_id"}
+
+@api.delete("/live-classes/{class_id}")
+async def delete_live(class_id: str, _: dict = Depends(require_roles("admin", "trainer"))):
+    await db.live_classes.delete_one({"id": class_id})
+    return {"ok": True}
+
+# -----------------------------------------------------------------------------
+# Placements / Jobs
+# -----------------------------------------------------------------------------
+@api.get("/jobs")
+async def list_jobs(_: dict = Depends(get_current_user)):
+    items = await db.jobs.find({}, {"_id": 0}).sort("created_at", -1).to_list(500)
+    return items
+
+@api.post("/jobs")
+async def create_job(body: JobCreate, user: dict = Depends(require_roles("admin"))):
+    doc = body.model_dump()
+    doc.update({"id": new_id(), "created_by": user["id"], "created_at": now_iso()})
+    await db.jobs.insert_one(doc)
+    return {k: v for k, v in doc.items() if k != "_id"}
+
+@api.delete("/jobs/{job_id}")
+async def delete_job(job_id: str, _: dict = Depends(require_roles("admin"))):
+    await db.jobs.delete_one({"id": job_id})
+    return {"ok": True}
+
+@api.post("/applications")
+async def apply_job(body: JobApplicationCreate, user: dict = Depends(require_roles("student"))):
+    existing = await db.applications.find_one({"job_id": body.job_id, "student_id": user["id"]})
+    if existing:
+        raise HTTPException(400, "Already applied")
+    doc = {
+        "id": new_id(),
+        "job_id": body.job_id,
+        "student_id": user["id"],
+        "student_name": user["name"],
+        "cover_note": body.cover_note,
+        "resume_path": body.resume_path,
+        "status": "submitted",
+        "created_at": now_iso(),
+    }
+    await db.applications.insert_one(doc)
+    return {k: v for k, v in doc.items() if k != "_id"}
+
+@api.get("/applications")
+async def list_applications(job_id: Optional[str] = None, user: dict = Depends(get_current_user)):
+    q = {}
+    if user["role"] == "student":
+        q["student_id"] = user["id"]
+    elif job_id:
+        q["job_id"] = job_id
+    items = await db.applications.find(q, {"_id": 0}).sort("created_at", -1).to_list(1000)
+    return items
+
+# -----------------------------------------------------------------------------
+# Analytics (admin)
+# -----------------------------------------------------------------------------
+@api.get("/analytics/summary")
+async def analytics_summary(_: dict = Depends(require_roles("admin"))):
+    total_students = await db.users.count_documents({"role": "student"})
+    total_trainers = await db.users.count_documents({"role": "trainer"})
+    total_subjects = await db.subjects.count_documents({})
+    total_assignments = await db.assignments.count_documents({})
+    total_jobs = await db.jobs.count_documents({})
+    total_applications = await db.applications.count_documents({})
+
+    # attendance by subject
+    pipeline = [
+        {"$group": {
+            "_id": "$subject_id",
+            "total": {"$sum": 1},
+            "present": {"$sum": {"$cond": [{"$eq": ["$status", "present"]}, 1, 0]}},
+        }},
+    ]
+    rows = await db.attendance.aggregate(pipeline).to_list(100)
+    subj_ids = [r["_id"] for r in rows]
+    subjects = await db.subjects.find({"id": {"$in": subj_ids}}, {"_id": 0}).to_list(100) if subj_ids else []
+    sname = {s["id"]: s["name"] for s in subjects}
+    attendance_by_subject = [{
+        "subject": sname.get(r["_id"], "Unknown"),
+        "percentage": round((r["present"] / r["total"]) * 100, 1) if r["total"] else 0,
+        "total": r["total"], "present": r["present"],
+    } for r in rows]
+
+    # Enrollments per subject
+    enroll_pipeline = [
+        {"$match": {"role": "student"}},
+        {"$unwind": "$subject_ids"},
+        {"$group": {"_id": "$subject_ids", "count": {"$sum": 1}}},
+    ]
+    enr = await db.users.aggregate(enroll_pipeline).to_list(100)
+    all_subjects = await db.subjects.find({}, {"_id": 0}).to_list(100)
+    sn = {s["id"]: s["name"] for s in all_subjects}
+    enrollments = [{"subject": sn.get(r["_id"], "Unknown"), "students": r["count"]} for r in enr]
+
+    return {
+        "totals": {
+            "students": total_students,
+            "trainers": total_trainers,
+            "subjects": total_subjects,
+            "assignments": total_assignments,
+            "jobs": total_jobs,
+            "applications": total_applications,
+        },
+        "attendance_by_subject": attendance_by_subject,
+        "enrollments": enrollments,
+    }
+
+# -----------------------------------------------------------------------------
+# Mount
+# -----------------------------------------------------------------------------
+app.include_router(api)
 
 app.add_middleware(
     CORSMiddleware,
+    allow_origins=os.environ.get("CORS_ORIGINS", "*").split(","),
     allow_credentials=True,
-    allow_origins=os.environ.get('CORS_ORIGINS', '*').split(','),
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-)
-logger = logging.getLogger(__name__)
-
-@app.on_event("shutdown")
-async def shutdown_db_client():
-    client.close()
+@api.get("/")
+async def root():
+    return {"app": "NexLearn", "status": "ok"}

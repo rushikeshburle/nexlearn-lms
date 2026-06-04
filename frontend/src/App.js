@@ -1,55 +1,82 @@
-import { useEffect } from "react";
 import "@/App.css";
-import { BrowserRouter, Routes, Route } from "react-router-dom";
-import axios from "axios";
-import { HOME } from "@/constants/testIds";
+import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
+import { AuthProvider, useAuth } from "@/context/AuthContext";
+import ProtectedRoute from "@/components/ProtectedRoute";
+import AppLayout from "@/components/AppLayout";
+import Login from "@/pages/Login";
+import Signup from "@/pages/Signup";
+import { Toaster } from "@/components/ui/sonner";
 
-const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
-const API = `${BACKEND_URL}/api`;
+import StudentDashboard from "@/pages/student/StudentDashboard";
+import StudentSubjects from "@/pages/student/StudentSubjects";
+import SubjectDetail from "@/pages/student/SubjectDetail";
+import StudentAssignments from "@/pages/student/StudentAssignments";
+import StudentAttendance from "@/pages/student/StudentAttendance";
+import LiveClasses from "@/pages/student/LiveClasses";
+import Placements from "@/pages/student/Placements";
+import ChatPage from "@/pages/ChatPage";
 
-const Home = () => {
-  const helloWorldApi = async () => {
-    try {
-      const response = await axios.get(`${API}/`);
-      console.log(response.data.message);
-    } catch (e) {
-      console.error(e, `errored out requesting / api`);
-    }
-  };
+import TrainerDashboard from "@/pages/trainer/TrainerDashboard";
+import TrainerSubjects from "@/pages/trainer/TrainerSubjects";
+import TrainerSubjectDetail from "@/pages/trainer/TrainerSubjectDetail";
 
-  useEffect(() => {
-    helloWorldApi();
-  }, []);
+import AdminDashboard from "@/pages/admin/AdminDashboard";
+import UsersManagement from "@/pages/admin/UsersManagement";
+import SubjectsManagement from "@/pages/admin/SubjectsManagement";
+import JobsManagement from "@/pages/admin/JobsManagement";
 
-  return (
-    <div>
-      <header className="App-header">
-        <a
-          data-testid={HOME.emergentLink}
-          className="App-link"
-          href="https://emergent.sh"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <img src="https://avatars.githubusercontent.com/in/1201222?s=120&u=2686cf91179bbafbc7a71bfbc43004cf9ae1acea&v=4" />
-        </a>
-        <p className="mt-5">Building something incredible ~!</p>
-      </header>
-    </div>
-  );
-};
+function HomeRedirect() {
+  const { user } = useAuth();
+  if (!user) return <Navigate to="/login" replace />;
+  if (user.role === "admin") return <AdminDashboard />;
+  if (user.role === "trainer") return <TrainerDashboard />;
+  return <StudentDashboard />;
+}
 
 function App() {
   return (
-    <div className="App">
+    <AuthProvider>
       <BrowserRouter>
         <Routes>
-          <Route path="/" element={<Home />}>
-            <Route index element={<Home />} />
+          <Route path="/login" element={<Login />} />
+          <Route path="/signup" element={<Signup />} />
+          <Route
+            path="/"
+            element={
+              <ProtectedRoute>
+                <AppLayout />
+              </ProtectedRoute>
+            }
+          >
+            <Route index element={<HomeRedirect />} />
+
+            {/* Student */}
+            <Route path="student/subjects" element={<ProtectedRoute roles={["student"]}><StudentSubjects /></ProtectedRoute>} />
+            <Route path="student/subjects/:id" element={<ProtectedRoute roles={["student"]}><SubjectDetail /></ProtectedRoute>} />
+            <Route path="student/assignments" element={<ProtectedRoute roles={["student"]}><StudentAssignments /></ProtectedRoute>} />
+            <Route path="student/attendance" element={<ProtectedRoute roles={["student"]}><StudentAttendance /></ProtectedRoute>} />
+            <Route path="student/live" element={<ProtectedRoute roles={["student"]}><LiveClasses /></ProtectedRoute>} />
+            <Route path="student/chat" element={<ProtectedRoute roles={["student", "trainer", "admin"]}><ChatPage /></ProtectedRoute>} />
+            <Route path="student/placements" element={<ProtectedRoute roles={["student"]}><Placements /></ProtectedRoute>} />
+
+            {/* Trainer */}
+            <Route path="trainer/subjects" element={<ProtectedRoute roles={["trainer", "admin"]}><TrainerSubjects /></ProtectedRoute>} />
+            <Route path="trainer/subjects/:id" element={<ProtectedRoute roles={["trainer", "admin"]}><TrainerSubjectDetail /></ProtectedRoute>} />
+            <Route path="trainer/assignments" element={<ProtectedRoute roles={["trainer", "admin"]}><TrainerSubjects /></ProtectedRoute>} />
+            <Route path="trainer/attendance" element={<ProtectedRoute roles={["trainer", "admin"]}><TrainerSubjects /></ProtectedRoute>} />
+            <Route path="trainer/chat" element={<ProtectedRoute roles={["trainer", "admin"]}><ChatPage /></ProtectedRoute>} />
+
+            {/* Admin */}
+            <Route path="admin/users" element={<ProtectedRoute roles={["admin"]}><UsersManagement /></ProtectedRoute>} />
+            <Route path="admin/subjects" element={<ProtectedRoute roles={["admin"]}><SubjectsManagement /></ProtectedRoute>} />
+            <Route path="admin/jobs" element={<ProtectedRoute roles={["admin"]}><JobsManagement /></ProtectedRoute>} />
+            <Route path="admin/analytics" element={<ProtectedRoute roles={["admin"]}><AdminDashboard /></ProtectedRoute>} />
           </Route>
+          <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
+        <Toaster richColors position="top-right" />
       </BrowserRouter>
-    </div>
+    </AuthProvider>
   );
 }
 
