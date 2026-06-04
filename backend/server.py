@@ -330,6 +330,66 @@ async def startup():
                 "created_at": now_iso(),
             })
 
+    # All subjects (for demo enrolment)
+    all_subjects = await db.subjects.find({}, {"_id": 0}).to_list(100)
+    all_subject_ids = [s["id"] for s in all_subjects]
+
+    # seed demo trainer
+    demo_trainer_email = "trainer@nexlearn.com"
+    demo_trainer_pwd = "Trainer@123"
+    t = await db.users.find_one({"email": demo_trainer_email})
+    if not t:
+        await db.users.insert_one({
+            "id": new_id(),
+            "name": "Demo Trainer",
+            "email": demo_trainer_email,
+            "role": "trainer",
+            "password_hash": hash_password(demo_trainer_pwd),
+            "phone": None,
+            "subject_ids": all_subject_ids,
+            "must_change_password": False,
+            "is_demo": True,
+            "created_at": now_iso(),
+        })
+        logger.info(f"Seeded demo trainer: {demo_trainer_email}")
+    else:
+        # Ensure trainer is enrolled in all subjects and password matches
+        await db.users.update_one({"email": demo_trainer_email}, {"$set": {
+            "subject_ids": all_subject_ids,
+            "password_hash": hash_password(demo_trainer_pwd),
+            "is_demo": True,
+            "must_change_password": False,
+        }})
+        # Assign demo trainer to subjects that have no trainer
+        await db.subjects.update_many({"trainer_id": None}, {"$set": {"trainer_id": t["id"]}})
+
+    # seed demo student
+    demo_student_email = "student@nexlearn.com"
+    demo_student_pwd = "Student@123"
+    s = await db.users.find_one({"email": demo_student_email})
+    if not s:
+        await db.users.insert_one({
+            "id": new_id(),
+            "name": "Demo Student",
+            "email": demo_student_email,
+            "role": "student",
+            "student_id": "NEX1001",
+            "password_hash": hash_password(demo_student_pwd),
+            "phone": None,
+            "subject_ids": all_subject_ids,
+            "must_change_password": False,
+            "is_demo": True,
+            "created_at": now_iso(),
+        })
+        logger.info(f"Seeded demo student: {demo_student_email}")
+    else:
+        await db.users.update_one({"email": demo_student_email}, {"$set": {
+            "subject_ids": all_subject_ids,
+            "password_hash": hash_password(demo_student_pwd),
+            "is_demo": True,
+            "must_change_password": False,
+        }})
+
     init_storage()
     logger.info("NexLearn API started")
 
@@ -372,8 +432,8 @@ async def login(req: LoginRequest, response: Response):
     if not user or not verify_password(req.password, user.get("password_hash", "")):
         raise HTTPException(401, "Invalid email or password")
 
-    # Device binding (skipped for admin role to avoid lockout)
-    if user["role"] != "admin" and req.device_id:
+    # Device binding (skipped for admin role AND demo accounts to avoid lockout)
+    if user["role"] != "admin" and not user.get("is_demo") and req.device_id:
         devices = user.get("devices", [])
         existing = next((d for d in devices if d["device_id"] == req.device_id), None)
         if existing:
