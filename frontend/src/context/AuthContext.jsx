@@ -24,7 +24,14 @@ export function AuthProvider({ children }) {
 
   const login = async (email, password) => {
     try {
-      const { data } = await api.post("/auth/login", { email, password });
+      // Stable device fingerprint stored locally
+      let device_id = localStorage.getItem("nl_device_id");
+      if (!device_id) {
+        device_id = (window.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`);
+        localStorage.setItem("nl_device_id", device_id);
+      }
+      const device_name = `${navigator.platform || "Web"} · ${navigator.userAgent.split(") ")[0].split("(").pop() || "Browser"}`;
+      const { data } = await api.post("/auth/login", { email, password, device_id, device_name });
       if (data.token) localStorage.setItem("nl_token", data.token);
       setUser(data.user);
       return { ok: true, user: data.user };

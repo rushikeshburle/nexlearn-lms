@@ -5,6 +5,7 @@ import ProtectedRoute from "@/components/ProtectedRoute";
 import AppLayout from "@/components/AppLayout";
 import Login from "@/pages/Login";
 import Signup from "@/pages/Signup";
+import ChangePassword from "@/pages/ChangePassword";
 import { Toaster } from "@/components/ui/sonner";
 
 import StudentDashboard from "@/pages/student/StudentDashboard";
@@ -14,16 +15,21 @@ import StudentAssignments from "@/pages/student/StudentAssignments";
 import StudentAttendance from "@/pages/student/StudentAttendance";
 import LiveClasses from "@/pages/student/LiveClasses";
 import Placements from "@/pages/student/Placements";
+import StudentExams from "@/pages/student/StudentExams";
+import TakeExam from "@/pages/student/TakeExam";
+import AIDoubt from "@/pages/AIDoubt";
 import ChatPage from "@/pages/ChatPage";
 
 import TrainerDashboard from "@/pages/trainer/TrainerDashboard";
 import TrainerSubjects from "@/pages/trainer/TrainerSubjects";
 import TrainerSubjectDetail from "@/pages/trainer/TrainerSubjectDetail";
+import TrainerExams from "@/pages/trainer/TrainerExams";
 
 import AdminDashboard from "@/pages/admin/AdminDashboard";
 import UsersManagement from "@/pages/admin/UsersManagement";
 import SubjectsManagement from "@/pages/admin/SubjectsManagement";
 import JobsManagement from "@/pages/admin/JobsManagement";
+import DevicesAdmin from "@/pages/admin/DevicesAdmin";
 
 function HomeRedirect() {
   const { user } = useAuth();
@@ -40,6 +46,7 @@ function App() {
         <Routes>
           <Route path="/login" element={<Login />} />
           <Route path="/signup" element={<Signup />} />
+          <Route path="/change-password" element={<ChangePassword />} />
           <Route
             path="/"
             element={
@@ -58,17 +65,20 @@ function App() {
             <Route path="student/live" element={<ProtectedRoute roles={["student"]}><LiveClasses /></ProtectedRoute>} />
             <Route path="student/chat" element={<ProtectedRoute roles={["student", "trainer", "admin"]}><ChatPage /></ProtectedRoute>} />
             <Route path="student/placements" element={<ProtectedRoute roles={["student"]}><Placements /></ProtectedRoute>} />
+            <Route path="student/exams" element={<ProtectedRoute roles={["student"]}><StudentExams /></ProtectedRoute>} />
+            <Route path="student/exams/:id" element={<ProtectedRoute roles={["student"]}><TakeExam /></ProtectedRoute>} />
+            <Route path="student/ai" element={<ProtectedRoute roles={["student", "trainer", "admin"]}><AIDoubt /></ProtectedRoute>} />
 
             {/* Trainer */}
             <Route path="trainer/subjects" element={<ProtectedRoute roles={["trainer", "admin"]}><TrainerSubjects /></ProtectedRoute>} />
             <Route path="trainer/subjects/:id" element={<ProtectedRoute roles={["trainer", "admin"]}><TrainerSubjectDetail /></ProtectedRoute>} />
-            <Route path="trainer/assignments" element={<ProtectedRoute roles={["trainer", "admin"]}><TrainerSubjects /></ProtectedRoute>} />
-            <Route path="trainer/attendance" element={<ProtectedRoute roles={["trainer", "admin"]}><TrainerSubjects /></ProtectedRoute>} />
+            <Route path="trainer/exams" element={<ProtectedRoute roles={["trainer", "admin"]}><TrainerExams /></ProtectedRoute>} />
             <Route path="trainer/chat" element={<ProtectedRoute roles={["trainer", "admin"]}><ChatPage /></ProtectedRoute>} />
 
             {/* Admin */}
             <Route path="admin/users" element={<ProtectedRoute roles={["admin"]}><UsersManagement /></ProtectedRoute>} />
             <Route path="admin/subjects" element={<ProtectedRoute roles={["admin"]}><SubjectsManagement /></ProtectedRoute>} />
+            <Route path="admin/devices" element={<ProtectedRoute roles={["admin"]}><DevicesAdmin /></ProtectedRoute>} />
             <Route path="admin/jobs" element={<ProtectedRoute roles={["admin"]}><JobsManagement /></ProtectedRoute>} />
             <Route path="admin/analytics" element={<ProtectedRoute roles={["admin"]}><AdminDashboard /></ProtectedRoute>} />
           </Route>

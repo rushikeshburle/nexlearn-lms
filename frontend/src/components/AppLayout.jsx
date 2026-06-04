@@ -2,7 +2,7 @@ import { NavLink, useNavigate, Outlet } from "react-router-dom";
 import { useAuth } from "@/context/AuthContext";
 import {
   LayoutDashboard, BookOpen, ClipboardList, CalendarCheck, MessagesSquare,
-  Briefcase, Users, BarChart3, LogOut, GraduationCap, Radio,
+  Briefcase, Users, BarChart3, LogOut, GraduationCap, Radio, Sparkles, ClipboardCheck, Shield,
 } from "lucide-react";
 
 const linksByRole = {
@@ -10,23 +10,25 @@ const linksByRole = {
     { to: "/", label: "Overview", icon: LayoutDashboard },
     { to: "/admin/users", label: "Users", icon: Users },
     { to: "/admin/subjects", label: "Subjects", icon: BookOpen },
+    { to: "/admin/devices", label: "Devices", icon: Shield },
     { to: "/admin/jobs", label: "Placements", icon: Briefcase },
     { to: "/admin/analytics", label: "Analytics", icon: BarChart3 },
   ],
   trainer: [
     { to: "/", label: "Dashboard", icon: LayoutDashboard },
     { to: "/trainer/subjects", label: "My Subjects", icon: BookOpen },
-    { to: "/trainer/assignments", label: "Assignments", icon: ClipboardList },
-    { to: "/trainer/attendance", label: "Attendance", icon: CalendarCheck },
+    { to: "/trainer/exams", label: "Exams", icon: ClipboardCheck },
     { to: "/trainer/chat", label: "Chat", icon: MessagesSquare },
   ],
   student: [
     { to: "/", label: "Dashboard", icon: LayoutDashboard },
     { to: "/student/subjects", label: "My Subjects", icon: BookOpen },
     { to: "/student/assignments", label: "Assignments", icon: ClipboardList },
+    { to: "/student/exams", label: "Exams", icon: ClipboardCheck },
     { to: "/student/attendance", label: "Attendance", icon: CalendarCheck },
     { to: "/student/live", label: "Live Classes", icon: Radio },
     { to: "/student/chat", label: "Trainer Chat", icon: MessagesSquare },
+    { to: "/student/ai", label: "AI Tutor", icon: Sparkles },
     { to: "/student/placements", label: "Placements", icon: Briefcase },
   ],
 };

@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "@/lib/apiClient";
 import { useAuth } from "@/context/AuthContext";
 import { Send } from "lucide-react";
@@ -9,40 +9,57 @@ export default function ChatPage() {
   const [active, setActive] = useState(null);
   const [messages, setMessages] = useState([]);
   const [text, setText] = useState("");
+  const [connected, setConnected] = useState(false);
+  const wsRef = useRef(null);
   const endRef = useRef(null);
 
   useEffect(() => {
     api.get("/subjects").then(({ data }) => {
       setSubjects(data);
       if (data[0]) setActive(data[0]);
-    });
+    }).catch(() => {});
   }, []);
 
   useEffect(() => {
     if (!active) return;
-    const load = () => api.get(`/chat?subject_id=${active.id}`).then(({ data }) => setMessages(data)).catch(() => {});
-    load();
-    const t = setInterval(load, 4000);
-    return () => clearInterval(t);
+    // Close any existing connection
+    if (wsRef.current) { try { wsRef.current.close(); } catch {} }
+    setMessages([]);
+    setConnected(false);
+
+    const backend = process.env.REACT_APP_BACKEND_URL;
+    const proto = backend.startsWith("https") ? "wss" : "ws";
+    const url = `${proto}://${backend.replace(/^https?:\/\//, "")}/api/ws/chat/${active.id}?token=${encodeURIComponent(localStorage.getItem("nl_token") || "")}`;
+    const ws = new WebSocket(url);
+    wsRef.current = ws;
+    ws.onopen = () => setConnected(true);
+    ws.onclose = () => setConnected(false);
+    ws.onmessage = (ev) => {
+      try {
+        const data = JSON.parse(ev.data);
+        if (data.type === "history") setMessages(data.messages || []);
+        else if (data.type === "message") setMessages((prev) => [...prev, data.message]);
+      } catch {}
+    };
+    return () => { try { ws.close(); } catch {} };
   }, [active]);
 
-  useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages]);
+  useEffect(() => { endRef.current?.scrollIntoView({ behavior: "smooth" }); }, [messages]);
 
-  const send = async (e) => {
+  const send = (e) => {
     e.preventDefault();
-    if (!text.trim() || !active) return;
-    await api.post("/chat", { subject_id: active.id, text });
+    if (!text.trim() || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
+    wsRef.current.send(JSON.stringify({ text }));
     setText("");
-    const { data } = await api.get(`/chat?subject_id=${active.id}`);
-    setMessages(data);
   };
 
   return (
     <div data-testid="chat-page" className="grid grid-cols-12 gap-6 h-[calc(100vh-180px)]">
       <aside className="col-span-12 md:col-span-4 lg:col-span-3 border border-slate-200">
-        <div className="px-4 py-3 border-b border-slate-200 overline">Channels</div>
+        <div className="px-4 py-3 border-b border-slate-200 overline flex items-center justify-between">
+          <span>Channels</span>
+          <span className={`w-2 h-2 rounded-full ${connected ? "bg-green-500" : "bg-slate-300"}`} title={connected ? "Live" : "Offline"} />
+        </div>
         <div className="overflow-y-auto">
           {subjects.map((s) => (
             <button
@@ -55,13 +72,16 @@ export default function ChatPage() {
               <div className="overline mt-0.5">Trainer · {s.trainer_name}</div>
             </button>
           ))}
+          {subjects.length === 0 && (
+            <div className="px-4 py-6 text-center text-sm text-slate-500">No channels available.</div>
+          )}
         </div>
       </aside>
 
       <section className="col-span-12 md:col-span-8 lg:col-span-9 border border-slate-200 flex flex-col">
         <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
           <div>
-            <div className="overline">Subject channel</div>
+            <div className="overline">Subject channel · {connected ? "Live" : "Connecting…"}</div>
             <div className="font-display font-semibold">{active?.name || "Select a channel"}</div>
           </div>
           <div className="overline">{user?.role}</div>
@@ -86,7 +106,7 @@ export default function ChatPage() {
             );
           })}
           <div ref={endRef} />
-          {messages.length === 0 && active && (
+          {messages.length === 0 && active && connected && (
             <div className="text-center text-slate-400 text-sm py-12">No messages yet. Be the first to say hi 👋</div>
           )}
         </div>
@@ -96,13 +116,13 @@ export default function ChatPage() {
             value={text}
             onChange={(e) => setText(e.target.value)}
             placeholder={active ? `Message #${active.code}` : "Select a channel"}
-            disabled={!active}
+            disabled={!active || !connected}
             className="flex-1 px-3 py-2 border border-slate-200 text-sm focus:outline-none focus:border-[#002FA7]"
           />
           <button
             data-testid="chat-send-btn"
             type="submit"
-            disabled={!active || !text.trim()}
+            disabled={!active || !connected || !text.trim()}
             className="px-4 bg-[#002FA7] text-white hover:bg-[#002480] disabled:opacity-50"
           >
             <Send size={16} />

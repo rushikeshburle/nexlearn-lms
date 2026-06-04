@@ -13,7 +13,7 @@ import requests
 from datetime import datetime, timezone, timedelta
 from typing import List, Optional, Literal
 
-from fastapi import FastAPI, APIRouter, HTTPException, Depends, Request, UploadFile, File, Form, Query, Response
+from fastapi import FastAPI, APIRouter, HTTPException, Depends, Request, UploadFile, File, Form, Query, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
@@ -154,6 +154,8 @@ class UserOut(BaseModel):
 class LoginRequest(BaseModel):
     email: str
     password: str
+    device_id: Optional[str] = None
+    device_name: Optional[str] = None
 
 class SignupRequest(BaseModel):
     name: str
@@ -245,6 +247,7 @@ def public_user(u: dict) -> dict:
         "student_id": u.get("student_id"),
         "subject_ids": u.get("subject_ids", []),
         "must_change_password": u.get("must_change_password", False),
+        "devices": u.get("devices", []),
         "created_at": u.get("created_at", now_iso()),
     }
 
@@ -266,6 +269,9 @@ async def startup():
     await db.live_classes.create_index("subject_id")
     await db.jobs.create_index("created_at")
     await db.applications.create_index([("job_id", 1), ("student_id", 1)])
+    await db.exams.create_index("subject_id")
+    await db.exam_attempts.create_index([("exam_id", 1), ("student_id", 1)])
+    await db.ai_conversations.create_index([("user_id", 1), ("session_id", 1)])
 
     # seed admin
     admin_email = os.environ.get("ADMIN_EMAIL", "admin@nexlearn.com")
@@ -349,6 +355,33 @@ async def login(req: LoginRequest, response: Response):
     user = await db.users.find_one({"email": req.email.lower().strip()})
     if not user or not verify_password(req.password, user.get("password_hash", "")):
         raise HTTPException(401, "Invalid email or password")
+
+    # Device binding (skipped for admin role to avoid lockout)
+    if user["role"] != "admin" and req.device_id:
+        devices = user.get("devices", [])
+        existing = next((d for d in devices if d["device_id"] == req.device_id), None)
+        if existing:
+            if not existing.get("approved", False):
+                raise HTTPException(403, "This device is awaiting administrator approval.")
+            # update last_seen
+            await db.users.update_one(
+                {"id": user["id"], "devices.device_id": req.device_id},
+                {"$set": {"devices.$.last_seen": now_iso()}},
+            )
+        else:
+            # First device → auto-approve. Subsequent → pending.
+            approved = len(devices) == 0
+            new_device = {
+                "device_id": req.device_id,
+                "name": req.device_name or "Unknown device",
+                "approved": approved,
+                "added_at": now_iso(),
+                "last_seen": now_iso(),
+            }
+            await db.users.update_one({"id": user["id"]}, {"$push": {"devices": new_device}})
+            if not approved:
+                raise HTTPException(403, "New device detected. Awaiting administrator approval.")
+
     token = create_token(user["id"], user["role"])
     response.set_cookie("access_token", token, httponly=True, secure=False, samesite="lax", max_age=60*60*24*7, path="/")
     return {"token": token, "user": public_user(user)}
@@ -818,6 +851,278 @@ async def analytics_summary(_: dict = Depends(require_roles("admin"))):
         "attendance_by_subject": attendance_by_subject,
         "enrollments": enrollments,
     }
+
+# -----------------------------------------------------------------------------
+# Device Management (admin)
+# -----------------------------------------------------------------------------
+@api.get("/users/{user_id}/devices")
+async def list_devices(user_id: str, _: dict = Depends(require_roles("admin"))):
+    u = await db.users.find_one({"id": user_id}, {"_id": 0})
+    if not u:
+        raise HTTPException(404, "User not found")
+    return u.get("devices", [])
+
+@api.post("/users/{user_id}/devices/{device_id}/approve")
+async def approve_device(user_id: str, device_id: str, _: dict = Depends(require_roles("admin"))):
+    res = await db.users.update_one(
+        {"id": user_id, "devices.device_id": device_id},
+        {"$set": {"devices.$.approved": True}},
+    )
+    if res.matched_count == 0:
+        raise HTTPException(404, "Device not found")
+    return {"ok": True}
+
+@api.delete("/users/{user_id}/devices/{device_id}")
+async def revoke_device(user_id: str, device_id: str, _: dict = Depends(require_roles("admin"))):
+    await db.users.update_one(
+        {"id": user_id},
+        {"$pull": {"devices": {"device_id": device_id}}},
+    )
+    return {"ok": True}
+
+@api.get("/pending-devices")
+async def pending_devices(_: dict = Depends(require_roles("admin"))):
+    """Return users that have any pending (unapproved) devices."""
+    users = await db.users.find({"devices.approved": False}, {"_id": 0, "password_hash": 0}).to_list(500)
+    out = []
+    for u in users:
+        pending = [d for d in u.get("devices", []) if not d.get("approved")]
+        if pending:
+            out.append({
+                "user_id": u["id"],
+                "name": u["name"],
+                "email": u["email"],
+                "role": u["role"],
+                "pending_devices": pending,
+            })
+    return out
+
+# -----------------------------------------------------------------------------
+# Exams (MCQ)
+# -----------------------------------------------------------------------------
+class ExamCreate(BaseModel):
+    subject_id: str
+    title: str
+    duration_min: int = 30
+    questions: List[dict]  # [{q, options:[str], correct_index:int}]
+
+class ExamSubmit(BaseModel):
+    answers: List[int]  # selected option indices, -1 for unanswered
+
+@api.get("/exams")
+async def list_exams(subject_id: Optional[str] = None, user: dict = Depends(get_current_user)):
+    q = {}
+    if subject_id:
+        q["subject_id"] = subject_id
+    elif user["role"] == "student":
+        q["subject_id"] = {"$in": user.get("subject_ids", [])}
+    exams = await db.exams.find(q, {"_id": 0, "questions.correct_index": 0} if user["role"] == "student" else {"_id": 0}).sort("created_at", -1).to_list(200)
+    if user["role"] == "student":
+        attempts = await db.exam_attempts.find({"student_id": user["id"]}, {"_id": 0}).to_list(500)
+        amap = {a["exam_id"]: a for a in attempts}
+        for e in exams:
+            e["my_attempt"] = amap.get(e["id"])
+    return exams
+
+@api.get("/exams/{exam_id}")
+async def get_exam(exam_id: str, user: dict = Depends(get_current_user)):
+    proj = {"_id": 0}
+    if user["role"] == "student":
+        proj["questions.correct_index"] = 0
+    e = await db.exams.find_one({"id": exam_id}, proj)
+    if not e:
+        raise HTTPException(404, "Exam not found")
+    return e
+
+@api.post("/exams")
+async def create_exam(body: ExamCreate, user: dict = Depends(require_roles("admin", "trainer"))):
+    doc = body.model_dump()
+    doc.update({
+        "id": new_id(),
+        "created_by": user["id"],
+        "created_by_name": user["name"],
+        "created_at": now_iso(),
+    })
+    await db.exams.insert_one(doc)
+    return {k: v for k, v in doc.items() if k != "_id"}
+
+@api.delete("/exams/{exam_id}")
+async def delete_exam(exam_id: str, _: dict = Depends(require_roles("admin", "trainer"))):
+    await db.exams.delete_one({"id": exam_id})
+    await db.exam_attempts.delete_many({"exam_id": exam_id})
+    return {"ok": True}
+
+@api.post("/exams/{exam_id}/submit")
+async def submit_exam(exam_id: str, body: ExamSubmit, user: dict = Depends(require_roles("student"))):
+    exam = await db.exams.find_one({"id": exam_id}, {"_id": 0})
+    if not exam:
+        raise HTTPException(404, "Exam not found")
+    existing = await db.exam_attempts.find_one({"exam_id": exam_id, "student_id": user["id"]})
+    if existing:
+        raise HTTPException(400, "You have already submitted this exam")
+    qs = exam.get("questions", [])
+    correct = 0
+    detail = []
+    for i, q in enumerate(qs):
+        sel = body.answers[i] if i < len(body.answers) else -1
+        ok = sel == q.get("correct_index")
+        if ok:
+            correct += 1
+        detail.append({"question": q.get("q"), "selected": sel, "correct_index": q.get("correct_index"), "is_correct": ok})
+    total = len(qs)
+    score = round((correct / total) * 100, 1) if total else 0
+    attempt = {
+        "id": new_id(),
+        "exam_id": exam_id,
+        "exam_title": exam.get("title"),
+        "subject_id": exam.get("subject_id"),
+        "student_id": user["id"],
+        "student_name": user["name"],
+        "answers": body.answers,
+        "correct": correct,
+        "total": total,
+        "score": score,
+        "detail": detail,
+        "submitted_at": now_iso(),
+    }
+    await db.exam_attempts.insert_one(attempt)
+    return {k: v for k, v in attempt.items() if k != "_id"}
+
+@api.get("/exams/{exam_id}/attempts")
+async def list_attempts(exam_id: str, _: dict = Depends(require_roles("admin", "trainer"))):
+    attempts = await db.exam_attempts.find({"exam_id": exam_id}, {"_id": 0}).sort("submitted_at", -1).to_list(500)
+    return attempts
+
+# -----------------------------------------------------------------------------
+# AI Doubt Support (Claude Sonnet 4.5)
+# -----------------------------------------------------------------------------
+class AiQuery(BaseModel):
+    question: str
+    subject_id: Optional[str] = None
+    session_id: Optional[str] = None
+
+@api.post("/ai/ask")
+async def ai_ask(body: AiQuery, user: dict = Depends(get_current_user)):
+    from emergentintegrations.llm.chat import LlmChat, UserMessage
+    if not EMERGENT_LLM_KEY:
+        raise HTTPException(500, "AI not configured")
+
+    subject_context = ""
+    if body.subject_id:
+        sub = await db.subjects.find_one({"id": body.subject_id}, {"_id": 0})
+        if sub:
+            subject_context = f"\nSubject context: {sub['name']} ({sub.get('description', '')})."
+
+    session_id = body.session_id or f"{user['id']}-default"
+
+    system_message = (
+        "You are NexLearn AI Tutor, a friendly, concise, and supportive coding & data-science tutor "
+        "for students of a training institute. Always explain step by step with small examples. "
+        "If the student asks something outside the course, gently redirect to their training topics. "
+        f"The student name is {user['name']}.{subject_context}"
+    )
+
+    chat = LlmChat(
+        api_key=EMERGENT_LLM_KEY,
+        session_id=session_id,
+        system_message=system_message,
+    ).with_model("anthropic", "claude-sonnet-4-5-20250929")
+
+    try:
+        reply = await chat.send_message(UserMessage(text=body.question))
+    except Exception as e:
+        logger.exception("AI error")
+        raise HTTPException(500, f"AI error: {e}")
+
+    # persist conversation
+    await db.ai_conversations.insert_one({
+        "id": new_id(),
+        "user_id": user["id"],
+        "session_id": session_id,
+        "subject_id": body.subject_id,
+        "question": body.question,
+        "answer": reply,
+        "created_at": now_iso(),
+    })
+    return {"answer": reply, "session_id": session_id}
+
+@api.get("/ai/history")
+async def ai_history(session_id: Optional[str] = None, user: dict = Depends(get_current_user)):
+    q = {"user_id": user["id"]}
+    if session_id:
+        q["session_id"] = session_id
+    items = await db.ai_conversations.find(q, {"_id": 0}).sort("created_at", -1).to_list(50)
+    return items
+
+# -----------------------------------------------------------------------------
+# WebSocket Chat (subject-wise, real-time)
+# -----------------------------------------------------------------------------
+class _WSManager:
+    def __init__(self):
+        self.rooms: dict = {}  # subject_id -> set[WebSocket]
+    async def connect(self, subject_id: str, ws: WebSocket):
+        await ws.accept()
+        self.rooms.setdefault(subject_id, set()).add(ws)
+    def disconnect(self, subject_id: str, ws: WebSocket):
+        room = self.rooms.get(subject_id)
+        if room and ws in room:
+            room.remove(ws)
+    async def broadcast(self, subject_id: str, message: dict):
+        dead = []
+        for ws in list(self.rooms.get(subject_id, set())):
+            try:
+                await ws.send_json(message)
+            except Exception:
+                dead.append(ws)
+        for ws in dead:
+            self.disconnect(subject_id, ws)
+
+ws_manager = _WSManager()
+
+@app.websocket("/api/ws/chat/{subject_id}")
+async def ws_chat(websocket: WebSocket, subject_id: str, token: Optional[str] = Query(None)):
+    if not token:
+        await websocket.close(code=4401)
+        return
+    try:
+        payload = pyjwt.decode(token, JWT_SECRET, algorithms=[JWT_ALG])
+    except Exception:
+        await websocket.close(code=4401)
+        return
+    user = await db.users.find_one({"id": payload["sub"]}, {"_id": 0, "password_hash": 0})
+    if not user:
+        await websocket.close(code=4401)
+        return
+    if user["role"] == "student" and subject_id not in user.get("subject_ids", []):
+        await websocket.close(code=4403)
+        return
+
+    await ws_manager.connect(subject_id, websocket)
+    try:
+        # Send last 50 messages on connect
+        history = await db.chat.find({"subject_id": subject_id}, {"_id": 0}).sort("created_at", 1).to_list(100)
+        await websocket.send_json({"type": "history", "messages": history})
+
+        while True:
+            data = await websocket.receive_json()
+            text = (data.get("text") or "").strip()
+            if not text:
+                continue
+            doc = {
+                "id": new_id(),
+                "subject_id": subject_id,
+                "text": text,
+                "user_id": user["id"],
+                "user_name": user["name"],
+                "user_role": user["role"],
+                "created_at": now_iso(),
+            }
+            await db.chat.insert_one(doc)
+            await ws_manager.broadcast(subject_id, {"type": "message", "message": {k: v for k, v in doc.items() if k != "_id"}})
+    except WebSocketDisconnect:
+        ws_manager.disconnect(subject_id, websocket)
+    except Exception:
+        ws_manager.disconnect(subject_id, websocket)
 
 @api.get("/")
 async def root():
