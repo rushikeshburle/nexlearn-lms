@@ -4,6 +4,7 @@ import { api } from "@/lib/apiClient";
 import { useAuth } from "@/context/AuthContext";
 import { BookOpen, ClipboardList, Users, CalendarCheck } from "lucide-react";
 import { courseImageFor } from "@/pages/student/StudentDashboard";
+import NotificationsBanner from "@/components/NotificationsBanner";
 
 export default function TrainerDashboard() {
   const { user } = useAuth();
@@ -26,6 +27,7 @@ export default function TrainerDashboard() {
 
   return (
     <div data-testid="trainer-dashboard" className="space-y-8">
+      <NotificationsBanner />
       <div>
         <div className="overline">Trainer Dashboard</div>
         <h1 className="font-display text-3xl md:text-4xl font-bold tracking-tight mt-2">

@@ -2,7 +2,7 @@ import { NavLink, useNavigate, Outlet } from "react-router-dom";
 import { useAuth } from "@/context/AuthContext";
 import {
   LayoutDashboard, BookOpen, ClipboardList, CalendarCheck, MessagesSquare,
-  Briefcase, Users, BarChart3, LogOut, GraduationCap, Radio, Sparkles, ClipboardCheck, Shield,
+  Briefcase, Users, BarChart3, LogOut, GraduationCap, Radio, Sparkles, ClipboardCheck, Shield, Megaphone, Layers,
 } from "lucide-react";
 
 const linksByRole = {
@@ -10,6 +10,9 @@ const linksByRole = {
     { to: "/", label: "Overview", icon: LayoutDashboard },
     { to: "/admin/users", label: "Users", icon: Users },
     { to: "/admin/subjects", label: "Subjects", icon: BookOpen },
+    { to: "/admin/batches", label: "Batches", icon: Layers },
+    { to: "/admin/exams", label: "Exams", icon: ClipboardCheck },
+    { to: "/admin/notifications", label: "Notifications", icon: Megaphone },
     { to: "/admin/devices", label: "Devices", icon: Shield },
     { to: "/admin/jobs", label: "Placements", icon: Briefcase },
     { to: "/admin/analytics", label: "Analytics", icon: BarChart3 },

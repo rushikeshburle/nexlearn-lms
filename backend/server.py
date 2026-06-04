@@ -228,6 +228,18 @@ class JobApplicationCreate(BaseModel):
     cover_note: str = ""
     resume_path: Optional[str] = ""
 
+class NotificationCreate(BaseModel):
+    title: str
+    message: str
+    target_role: Literal["all", "student", "trainer"] = "all"
+
+class BatchCreate(BaseModel):
+    name: str
+    course_subject_ids: List[str] = []
+    student_ids: List[str] = []
+    start_date: Optional[str] = ""
+    end_date: Optional[str] = ""
+
 # -----------------------------------------------------------------------------
 # Helpers
 # -----------------------------------------------------------------------------
@@ -1127,6 +1139,56 @@ async def ws_chat(websocket: WebSocket, subject_id: str, token: Optional[str] = 
 @api.get("/")
 async def root():
     return {"app": "NexLearn", "status": "ok"}
+
+# -----------------------------------------------------------------------------
+# Notifications
+# -----------------------------------------------------------------------------
+@api.get("/notifications")
+async def list_notifications(user: dict = Depends(get_current_user)):
+    q = {"$or": [{"target_role": "all"}, {"target_role": user["role"]}]}
+    items = await db.notifications.find(q, {"_id": 0}).sort("created_at", -1).to_list(100)
+    return items
+
+@api.post("/notifications")
+async def create_notification(body: NotificationCreate, user: dict = Depends(require_roles("admin"))):
+    doc = body.model_dump()
+    doc.update({"id": new_id(), "created_by": user["id"], "created_by_name": user["name"], "created_at": now_iso()})
+    await db.notifications.insert_one(doc)
+    return {k: v for k, v in doc.items() if k != "_id"}
+
+@api.delete("/notifications/{nid}")
+async def delete_notification(nid: str, _: dict = Depends(require_roles("admin"))):
+    await db.notifications.delete_one({"id": nid})
+    return {"ok": True}
+
+# -----------------------------------------------------------------------------
+# Batches
+# -----------------------------------------------------------------------------
+@api.get("/batches")
+async def list_batches(user: dict = Depends(get_current_user)):
+    q = {}
+    if user["role"] == "student":
+        q["student_ids"] = user["id"]
+    items = await db.batches.find(q, {"_id": 0}).sort("created_at", -1).to_list(200)
+    return items
+
+@api.post("/batches")
+async def create_batch(body: BatchCreate, user: dict = Depends(require_roles("admin"))):
+    doc = body.model_dump()
+    doc.update({"id": new_id(), "created_by": user["id"], "created_at": now_iso()})
+    await db.batches.insert_one(doc)
+    return {k: v for k, v in doc.items() if k != "_id"}
+
+@api.patch("/batches/{bid}")
+async def update_batch(bid: str, body: dict, _: dict = Depends(require_roles("admin"))):
+    allowed = {k: v for k, v in body.items() if k in {"name", "course_subject_ids", "student_ids", "start_date", "end_date"}}
+    await db.batches.update_one({"id": bid}, {"$set": allowed})
+    return await db.batches.find_one({"id": bid}, {"_id": 0})
+
+@api.delete("/batches/{bid}")
+async def delete_batch(bid: str, _: dict = Depends(require_roles("admin"))):
+    await db.batches.delete_one({"id": bid})
+    return {"ok": True}
 
 # -----------------------------------------------------------------------------
 # Mount

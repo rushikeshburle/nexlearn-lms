@@ -30,6 +30,8 @@ import UsersManagement from "@/pages/admin/UsersManagement";
 import SubjectsManagement from "@/pages/admin/SubjectsManagement";
 import JobsManagement from "@/pages/admin/JobsManagement";
 import DevicesAdmin from "@/pages/admin/DevicesAdmin";
+import NotificationsAdmin from "@/pages/admin/NotificationsAdmin";
+import BatchesAdmin from "@/pages/admin/BatchesAdmin";
 
 function HomeRedirect() {
   const { user } = useAuth();
@@ -78,6 +80,10 @@ function App() {
             {/* Admin */}
             <Route path="admin/users" element={<ProtectedRoute roles={["admin"]}><UsersManagement /></ProtectedRoute>} />
             <Route path="admin/subjects" element={<ProtectedRoute roles={["admin"]}><SubjectsManagement /></ProtectedRoute>} />
+            <Route path="admin/subjects/:id" element={<ProtectedRoute roles={["admin"]}><TrainerSubjectDetail /></ProtectedRoute>} />
+            <Route path="admin/batches" element={<ProtectedRoute roles={["admin"]}><BatchesAdmin /></ProtectedRoute>} />
+            <Route path="admin/exams" element={<ProtectedRoute roles={["admin"]}><TrainerExams /></ProtectedRoute>} />
+            <Route path="admin/notifications" element={<ProtectedRoute roles={["admin"]}><NotificationsAdmin /></ProtectedRoute>} />
             <Route path="admin/devices" element={<ProtectedRoute roles={["admin"]}><DevicesAdmin /></ProtectedRoute>} />
             <Route path="admin/jobs" element={<ProtectedRoute roles={["admin"]}><JobsManagement /></ProtectedRoute>} />
             <Route path="admin/analytics" element={<ProtectedRoute roles={["admin"]}><AdminDashboard /></ProtectedRoute>} />

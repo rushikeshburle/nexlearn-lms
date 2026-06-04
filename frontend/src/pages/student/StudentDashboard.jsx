@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { api } from "@/lib/apiClient";
 import { useAuth } from "@/context/AuthContext";
 import { ArrowRight, BookOpen, ClipboardList, CalendarCheck, Briefcase } from "lucide-react";
+import NotificationsBanner from "@/components/NotificationsBanner";
 
 const courseImages = {
   PFS: "https://images.unsplash.com/photo-1542831371-29b0f74f9713?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjAzOTB8MHwxfHNlYXJjaHwzfHxjb2RpbmclMjBwcm9ncmFtbWluZyUyMHRlY2hub2xvZ3l8ZW58MHx8fHwxNzgwMDgyNzUxfDA&ixlib=rb-4.1.0&q=85",
@@ -44,6 +45,7 @@ export default function StudentDashboard() {
 
   return (
     <div className="space-y-8" data-testid="student-dashboard">
+      <NotificationsBanner />
       <div>
         <div className="overline">Student Dashboard</div>
         <h1 className="font-display text-3xl md:text-4xl font-bold tracking-tight mt-2">

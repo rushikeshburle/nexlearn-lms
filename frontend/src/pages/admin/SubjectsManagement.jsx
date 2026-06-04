@@ -6,9 +6,10 @@ import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
-import { Plus, Trash2 } from "lucide-react";
+import { Plus, Trash2, Settings2 } from "lucide-react";
 import { toast } from "sonner";
 import { courseImageFor } from "@/pages/student/StudentDashboard";
+import { Link } from "react-router-dom";
 
 export default function SubjectsManagement() {
   const [subjects, setSubjects] = useState([]);
@@ -99,7 +100,14 @@ export default function SubjectsManagement() {
                   </SelectContent>
                 </Select>
               </div>
-              <div className="flex justify-end">
+              <div className="flex items-center justify-between gap-2">
+                <Link
+                  to={`/admin/subjects/${s.id}`}
+                  data-testid={`manage-content-${s.code}`}
+                  className="inline-flex items-center gap-1.5 text-xs px-3 py-1.5 bg-[#002FA7] text-white hover:bg-[#002480]"
+                >
+                  <Settings2 size={12} /> Manage content
+                </Link>
                 <button onClick={() => remove(s.id)} className="text-slate-400 hover:text-red-600" data-testid={`del-subj-${s.code}`}><Trash2 size={14} /></button>
               </div>
             </div>
