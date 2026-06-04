@@ -2,7 +2,7 @@ import { NavLink, useNavigate, Outlet } from "react-router-dom";
 import { useAuth } from "@/context/AuthContext";
 import {
   LayoutDashboard, BookOpen, ClipboardList, CalendarCheck, MessagesSquare,
-  Briefcase, Users, BarChart3, LogOut, GraduationCap, Radio, Sparkles, ClipboardCheck, Shield, Megaphone, Layers,
+  Briefcase, Users, BarChart3, LogOut, GraduationCap, Radio, Sparkles, ClipboardCheck, Shield, Megaphone, Layers, FileBarChart,
 } from "lucide-react";
 
 const linksByRole = {
@@ -11,12 +11,16 @@ const linksByRole = {
     { to: "/admin/users", label: "Users", icon: Users },
     { to: "/admin/subjects", label: "Subjects", icon: BookOpen },
     { to: "/admin/batches", label: "Batches", icon: Layers },
+    { to: "/admin/live", label: "Live Classes", icon: Radio },
+    { to: "/admin/assignments", label: "Assignments", icon: ClipboardList },
+    { to: "/admin/attendance", label: "Attendance", icon: CalendarCheck },
     { to: "/admin/exams", label: "Exams", icon: ClipboardCheck },
+    { to: "/admin/chat", label: "Chat", icon: MessagesSquare },
     { to: "/admin/notifications", label: "Notifications", icon: Megaphone },
     { to: "/admin/devices", label: "Devices", icon: Shield },
     { to: "/admin/jobs", label: "Placements", icon: Briefcase },
     { to: "/admin/analytics", label: "Analytics", icon: BarChart3 },
-    { to: "/admin/reports", label: "Reports", icon: BarChart3 },
+    { to: "/admin/reports", label: "Reports", icon: FileBarChart },
   ],
   trainer: [
     { to: "/", label: "Dashboard", icon: LayoutDashboard },

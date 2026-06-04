@@ -33,6 +33,9 @@ import DevicesAdmin from "@/pages/admin/DevicesAdmin";
 import NotificationsAdmin from "@/pages/admin/NotificationsAdmin";
 import BatchesAdmin from "@/pages/admin/BatchesAdmin";
 import ReportsAdmin from "@/pages/admin/ReportsAdmin";
+import LiveClassesAdmin from "@/pages/admin/LiveClassesAdmin";
+import AssignmentsAdmin from "@/pages/admin/AssignmentsAdmin";
+import AttendanceAdmin from "@/pages/admin/AttendanceAdmin";
 
 function HomeRedirect() {
   const { user } = useAuth();
@@ -83,7 +86,11 @@ function App() {
             <Route path="admin/subjects" element={<ProtectedRoute roles={["admin"]}><SubjectsManagement /></ProtectedRoute>} />
             <Route path="admin/subjects/:id" element={<ProtectedRoute roles={["admin"]}><TrainerSubjectDetail /></ProtectedRoute>} />
             <Route path="admin/batches" element={<ProtectedRoute roles={["admin"]}><BatchesAdmin /></ProtectedRoute>} />
+            <Route path="admin/live" element={<ProtectedRoute roles={["admin"]}><LiveClassesAdmin /></ProtectedRoute>} />
+            <Route path="admin/assignments" element={<ProtectedRoute roles={["admin"]}><AssignmentsAdmin /></ProtectedRoute>} />
+            <Route path="admin/attendance" element={<ProtectedRoute roles={["admin"]}><AttendanceAdmin /></ProtectedRoute>} />
             <Route path="admin/exams" element={<ProtectedRoute roles={["admin"]}><TrainerExams /></ProtectedRoute>} />
+            <Route path="admin/chat" element={<ProtectedRoute roles={["admin"]}><ChatPage /></ProtectedRoute>} />
             <Route path="admin/notifications" element={<ProtectedRoute roles={["admin"]}><NotificationsAdmin /></ProtectedRoute>} />
             <Route path="admin/devices" element={<ProtectedRoute roles={["admin"]}><DevicesAdmin /></ProtectedRoute>} />
             <Route path="admin/jobs" element={<ProtectedRoute roles={["admin"]}><JobsManagement /></ProtectedRoute>} />
